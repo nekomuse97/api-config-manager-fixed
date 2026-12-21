@@ -1,0 +1,25 @@
+# API Config Manager 修复版
+
+基于 [Lorenzzz-Elio/api-config-manager](https://github.com/Lorenzzz-Elio/api-config-manager) v1.3.1 的修复版，SillyTavern 扩展，用于管理多套 API 配置并快速切换。
+
+## 安装
+
+酒馆扩展 → 安装扩展，填入：
+
+```text
+https://github.com/nekomuse97/api-config-manager-fixed
+```
+
+装之前先卸载/停用原版，避免两个同名扩展冲突。已有配置存在扩展设置里，卸载时不要清数据即可保留。
+
+## 修复三点
+
+1. **获取模型不污染当前配置**：原版拉模型前先把填的 key 写进酒馆 secrets 并激活，url 还是旧站，造成 key/url 错位报 Invalid token。修复版直连填的 url+key 拉 `/models`，不写 secrets。对方不支持跨域时报错提示保存并应用后在酒馆连接页拉。
+2. **保存后立即应用**：表单加开关默认开，保存成功自动切换 url+key 并连接，不用再去列表点应用。
+3. **切换提速**：查已有 secret 串行逐个请求改并行；等连接轮询 1 秒起步 500ms 改立即查 200ms；去掉启动自动查更新的网络请求和弹窗；分组折叠动画、编辑平滑滚动去掉；模型下拉一次拼 HTML。应用时复用已有 secretId 不重复写，避免密钥下拉攒一堆重复 ACM 条目变卡。
+
+## 本地实机验证
+
+本地酒馆 127.0.0.1:8000 + 本地 mock 模型接口：获取模型拉到模型且当前 url/key 未被污染；保存后立即应用 url 真切换；点自定义密钥框无卡顿。
+
+原作者 Lorenzzz-Elio，许可证见 LICENSE。

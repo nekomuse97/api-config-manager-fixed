@@ -1,0 +1,1 @@
+{"author":"Lorenzzz-Elio, fixed by nekomuse97","css":"style.css","description":"SillyTavern API 配置管理修复版：获取模型不污染当前 key/url、保存后立即应用、切换提速。基于 Lorenzzz-Elio/api-config-manager v1.3.1。","display_name":"API Config Manager (修复版)","homePage":"https://github.com/nekomuse97/api-config-manager-fixed","js":"index.js","loading_order":50,"optional":[],"requires":[],"version":"1.3.1-fixed.1"}
