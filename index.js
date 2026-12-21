@@ -43,7 +43,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.5',
+    version: '1.3.1-fixed.6',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -80,6 +80,7 @@ async function resolveSelfExtension() {
 const defaultSettings = {
     configs: [],
     collapsedGroups: {},
+    groupSnapshots: [], // 分组快照：只存分组归属，可多份，随时一键恢复原始杂乱分组
     clipboardStash: '' // 剪切板暂存，持久保存，断网刷新不丢
 };
 
@@ -328,6 +329,9 @@ function initSettings() {
     if (typeof extension_settings[MODULE_NAME].clipboardStash !== 'string') {
         extension_settings[MODULE_NAME].clipboardStash = '';
     }
+    if (!Array.isArray(extension_settings[MODULE_NAME].groupSnapshots)) {
+        extension_settings[MODULE_NAME].groupSnapshots = [];
+    }
 
     // 兼容旧配置结构
     for (const config of extension_settings[MODULE_NAME].configs) {
@@ -407,6 +411,14 @@ async function applyConfig(config, modelOverride, keyIndexOverride) {
         extension_settings[MODULE_NAME].activeConfig = { name: config.name, url: config.customUrl || config.url || '', keyTail: keyEntry ? keyTail(keyEntry.value) : '', at: Date.now() };
 
         config.lastUsedAt = Date.now();
+        // RPM 联动：应用时把建议重试间隔写入 PVP 可读位置
+        const rpm = parseRpm(config);
+        if (rpm) {
+            const ms = suggestedRetryMs(rpm);
+            const result = writePvpRetryMs(ms, rpm, config.name);
+            if (result.written) toastr.info(`PVP重试间隔已写入 ${ms}ms（${rpm}RPM，${result.path}）`, 'API配置管理器');
+            else toastr.info(`PVP重试间隔 ${ms}ms 已写通用键 acm-pvp-retry-ms / window.__ACM_PVP_RETRY_MS__，PVP侧需读该键${result.candidates > 1 ? '（找到多个疑似PVP设置，未敢乱写）' : '（未找到PVP设置键）'}`, 'API配置管理器');
+        }
         saveSettingsDebounced();
         renderConfigList();
 
@@ -651,6 +663,7 @@ async function saveNewConfig() {
     const models = parseModels($('#api-config-model').val());
     const model = models[0] || '';
     const note = $('#api-config-note').val().trim();
+    const rpmTag = $('#api-config-rpm').val().trim();
     const favorite = $('#api-config-favorite').prop('checked');
 
     if (!name) {
@@ -682,6 +695,7 @@ async function saveNewConfig() {
         models: models.length ? models : undefined,
         keys: formKeys.length ? formKeys : undefined,
         note: note || undefined,
+        rpmTag: rpmTag || undefined,
         favorite: favorite || undefined,
         secretId: undefined,
         secretIds: undefined,
@@ -770,6 +784,7 @@ async function saveNewConfig() {
     $('#api-config-proxy-password').val('');
     $('#api-config-model').val('');
     $('#api-config-note').val('');
+    $('#api-config-rpm').val('');
     $('#api-config-favorite').prop('checked', false);
     $('#api-config-model-picker').hide();
     updateFormBySource($('#api-config-source').val());
@@ -1083,6 +1098,14 @@ function buildConfigItem(config, index) {
                 ${config.note ? `<div class="api-config-note">${escHtml(config.note)}</div>` : ''}
                 ${models.length ? `<div class="api-config-model">${models.length > 1 ? '模型: ' : '首选模型: '}${escHtml(models.join(' / '))}</div>` : '<div class="api-config-no-model">未设置模型</div>'}
                 ${modelButtons}
+                ${(() => {
+                    const rpm = parseRpm(config);
+                    if (!rpm) return '';
+                    const ms = suggestedRetryMs(rpm);
+                    const pvpFound = findPvpRetrySettings().length === 1;
+                    return `<div class="acm-rpm-row"><span>${rpm}RPM · PVP重试间隔 <b>${ms}ms</b>（60000/${rpm} 加10%余量，应用本配置时自动写入）</span>
+                        <button class="menu_button acm-write-retry-ms" data-ms="${ms}" data-rpm="${rpm}" title="立即写入PVP脚本重试延迟${pvpFound ? '（已找到PVP设置键）' : '（未找到PVP键，写通用键供PVP读）'}">写入PVP ${ms}ms</button></div>`;
+                })()}
                 ${keyRows}
                 ${config.lastUsedAt ? `<div class="api-config-lastused">最近使用 ${fmtTime(config.lastUsedAt)}</div>` : ''}
             </div>
@@ -1095,6 +1118,246 @@ function buildConfigItem(config, index) {
             </div>
         </div>
     `);
+}
+
+// ===== 分组快照：只存分组归属，恢复不动配置内容/key =====
+function configIdentity(config) {
+    return [config?.name || '', config?.customUrl || config?.url || config?.reverseProxy || ''].join('\u0000');
+}
+function createGroupSnapshot(label) {
+    const settings = extension_settings[MODULE_NAME];
+    if (!Array.isArray(settings.groupSnapshots)) settings.groupSnapshots = [];
+    const now = Date.now();
+    const snapshot = {
+        id: `snap-${now}-${Math.random().toString(36).slice(2, 8)}`,
+        name: (label || '').trim() || `分组快照 ${fmtTime(now)}`,
+        at: now,
+        // 只记每条配置属于哪个分组 + 分组折叠状态，不存 key/备注/模型等内容
+        assignments: settings.configs.map(c => ({ name: c.name || '', url: c.customUrl || c.url || c.reverseProxy || '', group: c.group || '' })),
+        collapsedGroups: { ...(settings.collapsedGroups || {}) },
+    };
+    settings.groupSnapshots.unshift(snapshot);
+    if (settings.groupSnapshots.length > 50) settings.groupSnapshots.length = 50;
+    saveSettingsDebounced();
+    renderSnapshots();
+    return snapshot;
+}
+function renderSnapshots() {
+    const box = $('#api-config-snapshots');
+    if (!box.length) return;
+    const list = extension_settings[MODULE_NAME].groupSnapshots || [];
+    if (!list.length) {
+        box.html('<small class="acm-snap-empty">还没有分组快照。重分组前点「快照当前分组」，原始杂乱分组随时一键恢复。</small>');
+        return;
+    }
+    box.html(list.map(s => `
+        <div class="acm-snap-row">
+            <span class="acm-snap-name">${escHtml(s.name)}</span>
+            <span class="acm-snap-meta">${fmtTime(s.at)} · ${(s.assignments || []).length} 条</span>
+            <button class="menu_button acm-snap-restore" data-id="${escHtml(s.id)}">恢复此分组</button>
+            <button class="menu_button acm-snap-delete" data-id="${escHtml(s.id)}">删快照</button>
+        </div>`).join(''));
+}
+function restoreGroupSnapshot(id) {
+    const settings = extension_settings[MODULE_NAME];
+    const snapshot = (settings.groupSnapshots || []).find(s => s.id === id);
+    if (!snapshot) { toastr.warning('快照不存在', 'API配置管理器'); return; }
+    if (!confirm(`恢复分组快照「${snapshot.name}」（${fmtTime(snapshot.at)}，${(snapshot.assignments || []).length} 条）？\n\n只还原分组归属，不动配置内容和 key。恢复前会自动再快照当前分组，可反悔。`)) return;
+    createGroupSnapshot(`恢复「${snapshot.name}」前自动快照`);
+    // 按 名称+地址 匹配，同名同址按顺序对位；对不上再按名称兜底
+    const byIdentity = new Map(), byName = new Map();
+    for (const a of (snapshot.assignments || [])) {
+        const identity = [a.name || '', a.url || ''].join('\u0000');
+        if (!byIdentity.has(identity)) byIdentity.set(identity, []);
+        byIdentity.get(identity).push(a);
+        if (!byName.has(a.name || '')) byName.set(a.name || '', []);
+        byName.get(a.name || '').push(a);
+    }
+    let restored = 0, keptNew = 0;
+    for (const config of settings.configs) {
+        let assignment = byIdentity.get(configIdentity(config))?.shift();
+        if (!assignment) {
+            const queue = byName.get(config.name || '') || [];
+            const idx = queue.findIndex(a => !(byIdentity.get([a.name || '', a.url || ''].join('\u0000')) || []).includes(a));
+            if (idx >= 0) assignment = queue.splice(idx, 1)[0];
+        }
+        if (assignment) { config.group = assignment.group || undefined; restored++; }
+        else keptNew++; // 快照后新建的配置保留现分组
+    }
+    if (snapshot.collapsedGroups && typeof snapshot.collapsedGroups === 'object') {
+        settings.collapsedGroups = { ...snapshot.collapsedGroups };
+    }
+    saveSettingsDebounced(); refreshGroupOptions(); renderConfigList(); renderSnapshots();
+    toastr.success(`已恢复分组：${restored} 条还原${keptNew ? `，${keptNew} 条快照后新建的保留现分组` : ''}，内容/key 未动`, 'API配置管理器');
+}
+
+// ===== 按地址自动归类建议：官方站按站名，公益按 RPM 保留，预览确认后执行 =====
+const OFFICIAL_GROUP_RULES = [
+    [/ark\.cn-beijing\.volces\.com\/api\/coding/i, '火山方舟 Coding Plan'],
+    [/ark\.cn-beijing\.volces\.com\/api\/plan/i, '火山方舟 Agent Plan'],
+    [/volces\.com/i, '火山方舟'],
+    [/opencode\.ai\/zen\/go/i, 'OpenCode Go'],
+    [/opencode\.ai/i, 'OpenCode Zen'],
+    [/api\.siliconflow\.cn/i, '硅基流动国内站'],
+    [/api\.siliconflow\.com/i, '硅基流动国际站'],
+    [/api\.deepseek\.com/i, 'DeepSeek官方'],
+    [/integrate\.api\.nvidia\.com/i, 'NVIDIA NIM'],
+    [/api\.tokenlab\.amd\.com/i, 'AMD Token Lab'],
+    [/generativelanguage\.googleapis\.com/i, 'Google AI Studio'],
+    [/api\.openai\.com/i, 'OpenAI官方'],
+    [/api\.anthropic\.com/i, 'Anthropic官方'],
+    [/openrouter\.ai/i, 'OpenRouter'],
+    [/api\.groq\.com/i, 'Groq官方'],
+    [/api\.mistral\.ai/i, 'Mistral官方'],
+    [/api\.x\.ai/i, 'xAI官方'],
+    [/api\.together\.xyz/i, 'Together官方'],
+    [/api\.fireworks\.ai/i, 'Fireworks官方'],
+    [/api\.cerebras\.ai/i, 'Cerebras官方'],
+    [/api\.sambanova\.ai/i, 'SambaNova官方'],
+    [/api\.cohere\.(?:ai|com)/i, 'Cohere官方'],
+    [/api\.perplexity\.ai/i, 'Perplexity官方'],
+];
+// RPM 标签字段优先，其次从分组/备注识别：3RPM / RPM3 / 3PRM(打错) / 每分钟3次
+function parseRpm(config) {
+    const tag = parseFloat(config?.rpmTag);
+    if (tag > 0 && tag <= 1000) return tag;
+    for (const text of [config?.rpmTag || '', config?.group || '', config?.note || '']) {
+        let m = String(text).match(/(\d+(?:\.\d+)?)\s*(?:rpm|prm)\b/i)
+            || String(text).match(/\b(?:rpm|prm)\s*[:：]?\s*(\d+(?:\.\d+)?)/i)
+            || String(text).match(/每分钟\s*(\d+(?:\.\d+)?)\s*次/);
+        if (m) {
+            const rpm = parseFloat(m[1]);
+            if (rpm > 0 && rpm <= 1000) return rpm;
+        }
+    }
+    return null;
+}
+// 建议 PVP 重试间隔：60000/RPM，加 10% 余量，向上取整到 100ms
+function suggestedRetryMs(rpm) {
+    return Math.ceil((60000 / rpm) * 1.1 / 100) * 100;
+}
+function suggestGroupForConfig(config) {
+    if (normalizeSource(config.source) === CHAT_COMPLETION_SOURCES.MAKERSUITE && !config.reverseProxy) {
+        return { group: 'Google AI Studio', reason: '官方站按站名' };
+    }
+    const url = String(config.customUrl || config.url || config.reverseProxy || '');
+    for (const [pattern, group] of OFFICIAL_GROUP_RULES) {
+        if (pattern.test(url)) return { group, reason: '官方站按站名' };
+    }
+    const rpm = parseRpm(config);
+    if (rpm) return { group: `${Number.isInteger(rpm) ? rpm : rpm}RPM`, reason: `公益按 RPM 保留（${rpm}RPM）` };
+    return null; // 认不出的不动，不乱归类
+}
+function buildAutoClassifyPlan() {
+    const plan = [];
+    extension_settings[MODULE_NAME].configs.forEach((config, index) => {
+        const suggestion = suggestGroupForConfig(config);
+        if (!suggestion) return;
+        const current = config.group || '未分组';
+        if (current === suggestion.group) return;
+        let host = '';
+        try { host = new URL(config.customUrl || config.url || config.reverseProxy || '').host; } catch (e) { host = String(config.customUrl || config.url || '').slice(0, 40); }
+        plan.push({ index, name: config.name, host, current, target: suggestion.group, reason: suggestion.reason });
+    });
+    return plan;
+}
+function renderAutoClassifyPreview() {
+    const box = $('#api-config-autoclassify-preview');
+    const plan = buildAutoClassifyPlan();
+    if (!plan.length) {
+        box.html('<div class="acm-preview-box"><small>没有可自动归类的：官方站已按站名、公益已按 RPM 分好，或地址认不出（不动）。</small></div>');
+        return;
+    }
+    box.html(`<div class="acm-preview-box">
+        <div class="acm-preview-title">自动归类预览（${plan.length} 条会变，勾选要执行的；执行前自动快照当前分组）</div>
+        ${plan.map(p => `<label class="acm-preview-row">
+            <input type="checkbox" class="acm-preview-check" data-index="${p.index}" data-group="${escHtml(p.target)}" checked>
+            <span class="acm-preview-name">${escHtml(p.name)}</span>
+            <span class="acm-preview-host">${escHtml(p.host)}</span>
+            <span class="acm-preview-move">${escHtml(p.current)} → <b>${escHtml(p.target)}</b></span>
+            <span class="acm-preview-reason">${escHtml(p.reason)}</span>
+        </label>`).join('')}
+        <div class="flex-container flexGap5" style="flex-wrap:wrap;">
+            <button id="api-config-autoclassify-all" class="menu_button">全选</button>
+            <button id="api-config-autoclassify-none" class="menu_button">全不选</button>
+            <button id="api-config-autoclassify-apply" class="menu_button">执行所选（先自动快照）</button>
+            <button id="api-config-autoclassify-cancel" class="menu_button">取消</button>
+        </div>
+    </div>`);
+}
+
+// ===== RPM 联动 PVP：找断流重发脚本的重试延迟存储键，找到唯一候选才写入 =====
+let pvpSettingCache = { at: 0, candidates: null };
+function findPvpRetrySettings() {
+    if (pvpSettingCache.candidates && Date.now() - pvpSettingCache.at < 10000) return pvpSettingCache.candidates;
+    const delayKeys = ['retryDelay', 'retry_delay', 'retryDelayMs', 'retry_delay_ms', 'delayMs', 'retryInterval', 'retry_interval', '重试延迟', '延迟毫秒'];
+    const companionKeys = ['maxRetry', 'maxRetries', 'max_retry', 'retryCount', 'minLength', 'minReplyLength', 'min_length', '最大重试', '最小回复长度'];
+    const candidates = [];
+    const scan = (obj, path, depth, sink) => {
+        if (!obj || typeof obj !== 'object' || depth > 6 || candidates.length > 5) return;
+        const keys = Object.keys(obj);
+        for (const dk of delayKeys) {
+            if (typeof obj[dk] === 'number' && obj[dk] >= 0 && obj[dk] <= 3600000) {
+                const hasCompanion = companionKeys.some(ck => ck in obj);
+                if (hasCompanion || /pvp|retry|重发|断流/i.test(path)) sink.push({ obj, key: dk, path: `${path}.${dk}`, value: obj[dk] });
+            }
+        }
+        for (const k of keys) {
+            if (k === 'configs' || k === 'keys' || k === 'secrets') continue;
+            const v = obj[k];
+            if (v && typeof v === 'object') scan(v, `${path}.${k}`, depth + 1, sink);
+        }
+    };
+    // 只扫脚本类扩展设置，不全量翻设置
+    try {
+        for (const [name, value] of Object.entries(extension_settings || {})) {
+            if (name === MODULE_NAME) continue;
+            if (!/slash|runner|tavern|script|pvp|retry|断流|重发/i.test(name)) continue;
+            const sink = [];
+            scan(value, name, 0, sink);
+            sink.forEach(c => candidates.push({ ...c, type: 'settings' }));
+        }
+    } catch (e) { /* 探测失败就只显示复制 */ }
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const storageKey = localStorage.key(i);
+            if (!storageKey || storageKey.startsWith('acm-pvp') || !/slash|runner|tavern|script|pvp|retry|断流|重发/i.test(storageKey)) continue;
+            const raw = localStorage.getItem(storageKey);
+            if (!raw || raw.length > 300000) continue;
+            let root;
+            try { root = JSON.parse(raw); } catch (e) { continue; }
+            const sink = [];
+            scan(root, storageKey, 0, sink);
+            sink.forEach(c => candidates.push({ ...c, type: 'localStorage', storageKey, root }));
+        }
+    } catch (e) { /* 同上 */ }
+    pvpSettingCache = { at: Date.now(), candidates };
+    return candidates;
+}
+// 把建议间隔写到 PVP 可读位置：window 全局 + localStorage 通用键 + 找到的 PVP 设置键
+function writePvpRetryMs(ms, rpm, configName) {
+    const payload = { retryDelayMs: ms, rpm: rpm || null, configName: configName || '', at: Date.now() };
+    try {
+        window.__ACM_PVP_RETRY_MS__ = ms;
+        window.ACM_PVP = payload;
+    } catch (e) { /* ignore */ }
+    try {
+        localStorage.setItem('acm-pvp-retry-ms', String(ms));
+        localStorage.setItem('acm-pvp-retry', JSON.stringify(payload));
+    } catch (e) { /* ignore */ }
+    pvpSettingCache = { at: 0, candidates: null };
+    const candidates = findPvpRetrySettings();
+    if (candidates.length === 1) {
+        const c = candidates[0];
+        c.obj[c.key] = ms;
+        if (c.type === 'localStorage') {
+            try { localStorage.setItem(c.storageKey, JSON.stringify(c.root)); } catch (e) { return { written: false, generic: true, candidates: candidates.length }; }
+        } else {
+            saveSettingsDebounced();
+        }
+        return { written: true, generic: true, path: c.path, candidates: 1 };
+    }
+    return { written: false, generic: true, candidates: candidates.length };
 }
 
 // 渲染配置列表
@@ -1173,6 +1436,7 @@ function editConfig(index) {
     $('#api-config-proxy-password').val(config.proxyPassword || '');
     $('#api-config-model').val(getConfigModels(config).join(', '));
     $('#api-config-note').val(config.note || '');
+    $('#api-config-rpm').val(config.rpmTag || '');
     $('#api-config-favorite').prop('checked', !!config.favorite);
 
     // 隐藏模型选择下拉框
@@ -1208,6 +1472,7 @@ function cancelEditConfig() {
     $('#api-config-proxy-password').val('');
     $('#api-config-model').val('');
     $('#api-config-note').val('');
+    $('#api-config-rpm').val('');
     $('#api-config-favorite').prop('checked', false);
     $('#api-config-model-picker').hide();
     updateFormBySource($('#api-config-source').val());
@@ -1273,7 +1538,8 @@ async function createUI() {
                                     <div id="api-config-model-list"></div>
                                 </div>
                                 <small>获取模型后搜索过滤，点 Pin 收藏到本配置；只 Pin 的显示在卡片上，未 Pin 的不占卡片。</small>
-                                <input type="text" id="api-config-note" placeholder="站点备注小字 (可选，例如: RPM5/新鲜鸡蛋/易死)" class="text_pole">
+                                <input type="text" id="api-config-note" placeholder="站点备注小字 (可选，例如: 新鲜鸡蛋/易死)" class="text_pole">
+                                <input type="text" id="api-config-rpm" placeholder="RPM标签 (可选，例如: 3；留空从分组名/备注识别3RPM，应用时自动写PVP重试间隔)" class="text_pole">
                                 <label class="checkbox_label"><input type="checkbox" id="api-config-favorite"> 收藏（置顶收纳区）</label>
                                 <label class="checkbox_label"><input type="checkbox" id="api-config-apply-after-save" checked> 保存后立即应用（切换URL+key并连接）</label>
                                 <div class="flex-container flexGap5 button-container">
@@ -1285,8 +1551,14 @@ async function createUI() {
                         </div>
                         <div class="api-config-section">
                             <h4>已保存的配置</h4>
-                            <button id="api-config-check-all" class="menu_button">检测全部站点</button>
-                            <button id="api-config-merge-case" class="menu_button" title="3RPM/3rpm 这类大小写重复分组并成一个">合并大小写重复分组</button>
+                            <div class="flex-container flexGap5" style="flex-wrap:wrap;">
+                                <button id="api-config-snapshot" class="menu_button" title="只快照分组归属，不存key；可多份，随时一键恢复">快照当前分组</button>
+                                <button id="api-config-autoclassify" class="menu_button" title="官方站按站名、公益按RPM保留；预览勾选确认后执行，执行前自动快照">自动归类建议</button>
+                                <button id="api-config-check-all" class="menu_button">检测全部站点</button>
+                                <button id="api-config-merge-case" class="menu_button" title="3RPM/3rpm 这类大小写重复分组并成一个">合并大小写重复分组</button>
+                            </div>
+                            <div id="api-config-snapshots"></div>
+                            <div id="api-config-autoclassify-preview"></div>
                             <div id="api-config-list"></div>
                         </div>
                     </div>
@@ -1526,6 +1798,7 @@ function bindEvents() {
         const newName = prompt(`把分组「${oldName}」改名为（填已有分组名即合并）：\n已有：${existing.join(' / ')}\n模板：${GROUP_TEMPLATES.join(' / ')}`, oldName === '未分组' ? '' : oldName);
         if (newName === null) return;
         const target = newName.trim();
+        if (target !== oldName) createGroupSnapshot('重分组前自动快照');
         let n = 0;
         for (const c of extension_settings[MODULE_NAME].configs) {
             if ((c.group || '未分组') === oldName) { c.group = target || undefined; n++; }
@@ -1545,6 +1818,7 @@ function bindEvents() {
             byLower[k][c.group] = (byLower[k][c.group] || 0) + 1;
         }
         let merged = 0;
+        if (Object.values(byLower).some(v => Object.keys(v).length > 1)) createGroupSnapshot('合并大小写分组前自动快照');
         for (const variants of Object.values(byLower)) {
             const names = Object.keys(variants);
             if (names.length < 2) continue;
@@ -1555,6 +1829,48 @@ function bindEvents() {
         }
         saveSettingsDebounced(); refreshGroupOptions(); renderConfigList();
         toastr.success(merged ? `已合并 ${merged} 条到同名分组` : '没有大小写重复分组', 'API配置管理器');
+    });
+
+    // 分组快照：多份带时间，恢复只还原分组归属
+    $(document).on('click', '#api-config-snapshot', function() {
+        const label = prompt('快照名称（留空自动带时间）：', '');
+        if (label === null) return;
+        const snapshot = createGroupSnapshot(label);
+        toastr.success(`已快照当前分组「${snapshot.name}」（${snapshot.assignments.length} 条），重分组后随时一键恢复`, 'API配置管理器');
+    });
+    $(document).on('click', '.acm-snap-restore', function() { restoreGroupSnapshot($(this).data('id')); });
+    $(document).on('click', '.acm-snap-delete', function() {
+        const settings = extension_settings[MODULE_NAME];
+        const snapshot = (settings.groupSnapshots || []).find(s => s.id === $(this).data('id'));
+        if (!snapshot || !confirm(`删除快照「${snapshot.name}」？配置本身不受影响。`)) return;
+        settings.groupSnapshots = settings.groupSnapshots.filter(s => s.id !== snapshot.id);
+        saveSettingsDebounced(); renderSnapshots();
+    });
+    // 自动归类：预览勾选确认后执行，执行前自动快照
+    $(document).on('click', '#api-config-autoclassify', renderAutoClassifyPreview);
+    $(document).on('click', '#api-config-autoclassify-all', () => $('.acm-preview-check').prop('checked', true));
+    $(document).on('click', '#api-config-autoclassify-none', () => $('.acm-preview-check').prop('checked', false));
+    $(document).on('click', '#api-config-autoclassify-cancel', () => $('#api-config-autoclassify-preview').empty());
+    $(document).on('click', '#api-config-autoclassify-apply', function() {
+        const checked = $('.acm-preview-check:checked');
+        if (!checked.length) { toastr.warning('没勾选要执行的', 'API配置管理器'); return; }
+        createGroupSnapshot('自动归类前自动快照');
+        let n = 0;
+        checked.each(function() {
+            const config = extension_settings[MODULE_NAME].configs[parseInt($(this).data('index'))];
+            if (config) { config.group = $(this).data('group') || undefined; n++; }
+        });
+        saveSettingsDebounced(); refreshGroupOptions(); renderConfigList(); renderSnapshots();
+        $('#api-config-autoclassify-preview').empty();
+        toastr.success(`已自动归类 ${n} 条（执行前已快照，不满意一键恢复）`, 'API配置管理器');
+    });
+    // RPM 联动：手动立即写入 PVP（应用配置时也会自动写）
+    $(document).on('click', '.acm-write-retry-ms', function() {
+        const ms = parseInt($(this).data('ms'));
+        const rpm = parseFloat($(this).data('rpm'));
+        const result = writePvpRetryMs(ms, rpm, '');
+        if (result.written) toastr.success(`PVP重试延迟已写入 ${ms}ms（${result.path}），通用键 acm-pvp-retry-ms 同步`, 'API配置管理器');
+        else toastr.info(`已写通用键 acm-pvp-retry-ms=${ms} / window.__ACM_PVP_RETRY_MS__，PVP侧需读该键${result.candidates > 1 ? '（多个疑似PVP设置，未敢乱写）' : '（未找到PVP设置键）'}`, 'API配置管理器');
     });
 
     // 删除配置
@@ -1582,6 +1898,7 @@ async function initExtension() {
     $('#api-config-stash').val(stashVal);
     renderKeyRows([]);
     refreshGroupOptions();
+    renderSnapshots();
     renderConfigList();
     setInterval(() => { if ($('#api-config-list').length) renderConfigList(); }, 60000);
 

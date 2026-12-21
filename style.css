@@ -487,3 +487,21 @@
 .api-config-item.acm-active { border-color:var(--SmartThemeEmColor); box-shadow:0 0 0 2px var(--SmartThemeEmColor); }
 .acm-active-badge { margin-left:6px; font-size:11px; font-weight:bold; color:var(--SmartThemeEmColor); border:1px solid var(--SmartThemeEmColor); padding:0 6px; border-radius:999px; }
 .acm-group-rename { margin-left:auto; padding:2px 8px; font-size:12px; }
+
+/* fixed.6 分组快照 / 自动归类预览 / RPM 联动（方角跟随主题变量） */
+#api-config-snapshots { margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
+.acm-snap-empty { opacity: .7; }
+.acm-snap-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; padding: 5px 8px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; background: var(--SmartThemeBotMesBlurTintColor, var(--SmartThemeBlurTintColor)); }
+.acm-snap-name { font-weight: bold; }
+.acm-snap-meta { opacity: .7; }
+.acm-snap-row .menu_button { padding: 4px 10px; font-size: 12px; }
+.acm-snap-restore { margin-left: auto; }
+.acm-preview-box { margin: 8px 0; padding: 8px; border: 1px solid var(--SmartThemeEmColor); border-radius: 4px; background: var(--SmartThemeBlurTintColor); }
+.acm-preview-title { font-weight: bold; font-size: 13px; margin-bottom: 6px; color: var(--SmartThemeEmColor); }
+.acm-preview-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; padding: 4px 2px; cursor: pointer; }
+.acm-preview-name { font-weight: bold; }
+.acm-preview-host { opacity: .65; font-family: monospace; }
+.acm-preview-reason { opacity: .7; }
+.acm-preview-box .menu_button { padding: 6px 12px; font-size: 12px; margin-top: 6px; }
+.acm-rpm-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; margin-top: 6px; padding: 4px 6px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; }
+.acm-rpm-row .menu_button { padding: 4px 10px; font-size: 12px; }
