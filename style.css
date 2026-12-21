@@ -449,3 +449,13 @@
         font-size: 14px;
     }
 }
+
+.api-config-note { font-size: 12px; opacity: .75; margin: 2px 0; word-break: break-all; }
+.api-config-lastused { font-size: 11px; opacity: .6; margin-top: 2px; }
+.api-config-health { font-size: 11px; margin-left: 6px; white-space: nowrap; }
+.api-config-fav-header { cursor: default; }
+#api-config-stash { width: 100%; min-height: 72px; resize: vertical; }
+.api-config-stash-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.api-config-stash-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.api-config-stash-row .menu_button { padding: 8px 12px; white-space: nowrap; }
+#api-config-check-all { margin-bottom: 6px; }
