@@ -43,7 +43,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.3',
+    version: '1.3.1-fixed.4',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -100,6 +100,33 @@ function healthBadge(config) {
     const map = { alive: ['🟢 活', '#2e7d32'], dead: ['🔴 死链', '#c62828'], unknown: ['🟡 未知', '#ef6c00'] };
     const [label, color] = map[h.status] || map.unknown;
     return `<span class="api-config-health" style="color:${color}">${label}${h.checkedAt ? ' ' + fmtTime(h.checkedAt) : ''}${h.detail ? ' ' + escHtml(h.detail) : ''}</span>`;
+}
+
+// 多模型：一站可存多个首选模型，逗号/换行/分号分隔，去重保序
+function parseModels(value) {
+    const raw = Array.isArray(value) ? value.join('\n') : String(value ?? '');
+    return [...new Set(raw.split(/[,，;；\n]+/).map(x => x.trim()).filter(Boolean))];
+}
+function getConfigModels(config) {
+    const models = parseModels(config?.models?.length ? config.models : config?.model);
+    return models;
+}
+
+// 获取模型后暂存的全量列表（不进配置，只有 pin 的进）
+let fetchedModels = [];
+
+function renderModelPicker() {
+    const kw = ($('#api-config-model-search').val() || '').trim().toLowerCase();
+    const pinned = parseModels($('#api-config-model').val());
+    // 已 pin（收藏模型）默认排最先，未 pin 在后
+    const list = fetchedModels.filter(m => !kw || m.toLowerCase().includes(kw))
+        .sort((a, b) => (pinned.includes(b) ? 1 : 0) - (pinned.includes(a) ? 1 : 0));
+    const box = $('#api-config-model-list');
+    if (!list.length) { box.html('<small>没有匹配的模型</small>'); return; }
+    box.html(list.map(m => {
+        const isPinned = pinned.includes(m);
+        return `<div class="api-config-model-row"><span class="api-config-model-row-name">${escHtml(m)}</span><button class="menu_button api-config-model-pin${isPinned ? ' pinned' : ''}" data-model="${escHtml(m)}">${isPinned ? '★ 已Pin' : '☆ Pin'}</button></div>`;
+    }).join(''));
 }
 
 // 编辑状态
@@ -260,6 +287,13 @@ function initSettings() {
         if (config.secretId && (!config.secretIds || typeof config.secretIds !== 'object')) {
             config.secretIds = { [SECRET_KEYS.CUSTOM]: config.secretId };
         }
+
+        // 多模型迁移：旧单 model 转 models 数组，model 保留首个兼容旧版
+        const models = getConfigModels(config);
+        if (models.length) {
+            config.models = models;
+            config.model = models[0];
+        }
     }
 }
 
@@ -272,7 +306,7 @@ async function getCurrentApiConfig() {
 }
 
 // 应用配置到表单
-async function applyConfig(config) {
+async function applyConfig(config, modelOverride) {
     try {
         if (!$('#api_button_openai').length || !$('#chat_completion_source').length) {
             throw new Error('未找到API连接界面元素，请在OpenAI/Chat Completions设置页使用此扩展');
@@ -304,20 +338,28 @@ async function applyConfig(config) {
         saveSettingsDebounced();
         renderConfigList();
 
+        const models = getConfigModels(config);
+        const chosenModel = (modelOverride && models.includes(modelOverride)) ? modelOverride : (modelOverride || models[0] || '');
+        if (chosenModel) {
+            config.model = chosenModel;
+            config.models = models.length ? models : [chosenModel];
+            saveSettingsDebounced();
+        }
+
         // 显示应用成功消息
-        toastr.success(`正在连接到: ${config.name}（${getSourceLabel(source)}）`, 'API配置管理器');
+        toastr.success(`正在连接到: ${config.name}（${getSourceLabel(source)}）${chosenModel ? ' · ' + chosenModel : ''}`, 'API配置管理器');
 
         // 如果有指定模型，先尝试设置（连接完成后会再次尝试自动选中）
-        if (config.model) {
-            setPreferredModel(config.model, config.name, source);
+        if (chosenModel) {
+            setPreferredModel(chosenModel, config.name, source);
         }
 
         // 自动重新连接
         $('#api_button_openai').trigger('click');
 
         // 监听连接状态变化，连接成功后立即设置模型
-        if (config.model) {
-            waitForConnectionAndSetModel(config.model, config.name, source);
+        if (chosenModel) {
+            waitForConnectionAndSetModel(chosenModel, config.name, source);
         }
 
     } catch (error) {
@@ -382,7 +424,7 @@ function setPreferredModel(modelName, configName, source) {
             return;
         }
 
-        const modelOption = modelSelect.find(`option[value="${modelName}"]`);
+        const modelOption = modelSelect.find('option').filter((_, el) => el.value === modelName);
 
         if (modelOption.length > 0) {
             // 模型在下拉列表中，选择它
@@ -391,7 +433,7 @@ function setPreferredModel(modelName, configName, source) {
         } else {
             // 模型不在下拉列表中：允许手动输入的来源（尤其是Custom）可以临时注入选项以便生效
             if (modelSelect.is('select')) {
-                modelSelect.append(`<option value="${modelName}">${modelName}</option>`);
+                modelSelect.append(new Option(modelName, modelName));
                 modelSelect.val(modelName).trigger('change');
                 toastr.success(`已设置模型: ${modelName}（手动添加）`, 'API配置管理器');
             } else {
@@ -462,16 +504,13 @@ async function fetchAvailableModels() {
             : null;
         if (rawList) {
             data.data = rawList;
-            const modelSelect = $('#api-config-model-select');
-            modelSelect.empty().append('<option value="">选择模型...</option>');
-
-            // 按模型ID排序
+            // 按模型ID排序，渲染可搜索 + pin 的列表（只 pin 的进配置、显示在卡片）
             const models = data.data.sort((a, b) => a.id.localeCompare(b.id));
-
-            modelSelect.append(models.map(m => `<option value="${m.id}">${m.id}</option>`).join(''));
-
-            modelSelect.show();
-            toastr.success(`已获取到 ${models.length} 个可用模型`, 'API配置管理器');
+            fetchedModels = models.map(m => m.id);
+            $('#api-config-model-search').val('');
+            renderModelPicker();
+            $('#api-config-model-picker').show();
+            toastr.success(`已获取到 ${models.length} 个可用模型，搜索过滤后点 Pin 收藏到本配置`, 'API配置管理器');
         } else {
             throw new Error('API返回的数据格式不正确');
         }
@@ -494,7 +533,8 @@ async function saveNewConfig() {
     const key = $('#api-config-key').val().trim();
     const reverseProxy = $('#api-config-reverse-proxy').val().trim();
     const proxyPassword = $('#api-config-proxy-password').val().trim();
-    const model = $('#api-config-model').val().trim();
+    const models = parseModels($('#api-config-model').val());
+    const model = models[0] || '';
     const note = $('#api-config-note').val().trim();
     const favorite = $('#api-config-favorite').prop('checked');
 
@@ -524,6 +564,7 @@ async function saveNewConfig() {
         reverseProxy: source === CHAT_COMPLETION_SOURCES.MAKERSUITE ? reverseProxy : undefined,
         proxyPassword: source === CHAT_COMPLETION_SOURCES.MAKERSUITE ? proxyPassword : undefined,
         model: model || undefined,
+        models: models.length ? models : undefined,
         note: note || undefined,
         favorite: favorite || undefined,
         secretId: undefined,
@@ -591,7 +632,7 @@ async function saveNewConfig() {
     $('#api-config-model').val('');
     $('#api-config-note').val('');
     $('#api-config-favorite').prop('checked', false);
-    $('#api-config-model-select').hide();
+    $('#api-config-model-picker').hide();
     updateFormBySource($('#api-config-source').val());
     refreshGroupOptions();
     renderConfigList();
@@ -654,7 +695,7 @@ async function checkForUpdates() {
     throw lastErr || new Error('检查更新失败');
 }
 
-// 版本比较：1.3.1-fixed.3 这类后缀按数字段比
+// 版本比较：1.3.1-fixed.4 这类后缀按数字段比
 function compareVersions(version1, version2) {
     const parse = v => String(v).split(/[^0-9]+/).filter(Boolean).map(Number);
     const v1parts = parse(version1);
@@ -860,6 +901,10 @@ function renderStashExtract() {
 
 function buildConfigItem(config, index) {
     const sourceLabel = getSourceLabel(config.source);
+    const models = getConfigModels(config);
+    const modelButtons = models.length > 1
+        ? `<div class="api-config-model-btns">${models.map((m, i) => `<button class="menu_button api-config-apply-model" data-index="${index}" data-model="${escHtml(m)}" title="用此模型应用（url+key 不变）">模型${i + 1} · ${escHtml(m)}</button>`).join('')}</div>`
+        : '';
     return $(`
         <div class="api-config-item">
             <div class="api-config-info">
@@ -869,7 +914,8 @@ function buildConfigItem(config, index) {
                     ${healthBadge(config)}
                 </div>
                 ${config.note ? `<div class="api-config-note">${escHtml(config.note)}</div>` : ''}
-                ${config.model ? `<div class="api-config-model">首选模型: ${escHtml(config.model)}</div>` : '<div class="api-config-no-model">未设置模型</div>'}
+                ${models.length ? `<div class="api-config-model">${models.length > 1 ? '模型: ' : '首选模型: '}${escHtml(models.join(' / '))}</div>` : '<div class="api-config-no-model">未设置模型</div>'}
+                ${modelButtons}
                 ${config.lastUsedAt ? `<div class="api-config-lastused">最近使用 ${fmtTime(config.lastUsedAt)}</div>` : ''}
             </div>
             <div class="api-config-actions">
@@ -956,12 +1002,12 @@ function editConfig(index) {
     $('#api-config-key').val(config.key || '');
     $('#api-config-reverse-proxy').val(config.reverseProxy || '');
     $('#api-config-proxy-password').val(config.proxyPassword || '');
-    $('#api-config-model').val(config.model || '');
+    $('#api-config-model').val(getConfigModels(config).join(', '));
     $('#api-config-note').val(config.note || '');
     $('#api-config-favorite').prop('checked', !!config.favorite);
 
     // 隐藏模型选择下拉框
-    $('#api-config-model-select').hide();
+    $('#api-config-model-picker').hide();
 
     // 设置编辑模式
     editingIndex = index;
@@ -994,7 +1040,7 @@ function cancelEditConfig() {
     $('#api-config-model').val('');
     $('#api-config-note').val('');
     $('#api-config-favorite').prop('checked', false);
-    $('#api-config-model-select').hide();
+    $('#api-config-model-picker').hide();
     updateFormBySource($('#api-config-source').val());
 
     toastr.info('已取消编辑，切换到新建配置模式', 'API配置管理器');
@@ -1047,12 +1093,14 @@ async function createUI() {
                                 <input type="text" id="api-config-reverse-proxy" placeholder="反代服务器URL (可选)" class="text_pole" style="display: none;">
                                 <input type="password" id="api-config-proxy-password" placeholder="反代密码/Token (可选)" class="text_pole" style="display: none;">
                                 <div class="flex-container flexGap5 model-input-container">
-                                    <input type="text" id="api-config-model" placeholder="首选模型 (可选，例如: gpt-4)" class="text_pole" style="flex: 1;">
+                                    <textarea id="api-config-model" rows="2" placeholder="首选模型，可填多个（逗号/换行分隔，例如: pg-gemini-helium, pg-gemini-4-hydrogen）" class="text_pole" style="flex: 1;"></textarea>
                                     <button id="api-config-fetch-models" class="menu_button" style="white-space: nowrap;">获取模型</button>
                                 </div>
-                                <select id="api-config-model-select" class="text_pole" style="display: none;">
-                                    <option value="">选择模型...</option>
-                                </select>
+                                <div id="api-config-model-picker" style="display: none;">
+                                    <input type="text" id="api-config-model-search" placeholder="搜索过滤模型（例如: helium）" class="text_pole">
+                                    <div id="api-config-model-list"></div>
+                                </div>
+                                <small>获取模型后搜索过滤，点 Pin 收藏到本配置；只 Pin 的显示在卡片上，未 Pin 的不占卡片。</small>
                                 <input type="text" id="api-config-note" placeholder="站点备注小字 (可选，例如: RPM5/新鲜鸡蛋/易死)" class="text_pole">
                                 <label class="checkbox_label"><input type="checkbox" id="api-config-favorite"> 收藏（置顶收纳区）</label>
                                 <label class="checkbox_label"><input type="checkbox" id="api-config-apply-after-save" checked> 保存后立即应用（切换URL+key并连接）</label>
@@ -1166,12 +1214,15 @@ function bindEvents() {
         }
     });
 
-    // 模型选择下拉框变化
-    $(document).on('change', '#api-config-model-select', function() {
-        const selectedModel = $(this).val();
-        if (selectedModel) {
-            $('#api-config-model').val(selectedModel);
-        }
+    // 模型搜索过滤
+    $(document).on('input', '#api-config-model-search', renderModelPicker);
+    // Pin/取消 Pin：只 pin 的进上方模型框并显示在卡片
+    $(document).on('click', '.api-config-model-pin', function() {
+        const model = $(this).data('model');
+        let pinned = parseModels($('#api-config-model').val());
+        pinned = pinned.includes(model) ? pinned.filter(m => m !== model) : [...pinned, model];
+        $('#api-config-model').val(pinned.join(', '));
+        renderModelPicker();
     });
 
     // 应用配置
@@ -1179,6 +1230,13 @@ function bindEvents() {
         const index = parseInt($(this).data('index'));
         const config = extension_settings[MODULE_NAME].configs[index];
         await applyConfig(config);
+    });
+
+    // 多模型：点模型按钮用该模型应用，url+key 不变
+    $(document).on('click', '.api-config-apply-model', async function() {
+        const index = parseInt($(this).data('index'));
+        const config = extension_settings[MODULE_NAME].configs[index];
+        await applyConfig(config, $(this).data('model'));
     });
 
     // 编辑配置

@@ -460,3 +460,11 @@
 .api-config-stash-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .api-config-stash-row .menu_button { padding: 8px 12px; white-space: nowrap; }
 #api-config-check-all { margin-bottom: 6px; }
+.api-config-model-btns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.api-config-model-btns .menu_button { padding: 6px 10px; font-size: 12px; white-space: normal; word-break: break-all; text-align: left; }
+#api-config-model { resize: vertical; min-height: 38px; }
+#api-config-model-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; padding: 4px; margin-top: 4px; }
+.api-config-model-row { display: flex; gap: 6px; align-items: center; padding: 3px 2px; }
+.api-config-model-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.api-config-model-pin { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.api-config-model-pin.pinned { font-weight: bold; }
