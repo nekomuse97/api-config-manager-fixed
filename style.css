@@ -468,3 +468,22 @@
 .api-config-model-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .api-config-model-pin { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
 .api-config-model-pin.pinned { font-weight: bold; }
+
+.acm-key-row { display:flex; gap:5px; flex-wrap:wrap; margin-bottom:5px; }
+.acm-key-row .acm-key-value { flex:2; min-width:140px; }
+.acm-key-row .acm-key-source { flex:1; min-width:90px; }
+.acm-key-row .acm-key-type { width:84px; }
+.acm-key-row .acm-key-cooldown { width:92px; }
+.acm-card-keys { margin-top:6px; display:flex; flex-direction:column; gap:4px; }
+.acm-card-key { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px; padding:4px 6px; border:1px solid var(--SmartThemeBorderColor); border-radius:4px; }
+.acm-card-key .menu_button { padding:4px 8px; font-size:12px; }
+.acm-card-key.active-key { border-color:var(--SmartThemeEmColor); }
+.acm-card-key.expired { border-color:#2e7d32; background:rgba(46,125,50,.18); }
+.acm-key-tail { font-family:monospace; font-weight:bold; }
+.acm-key-src { opacity:.8; }
+.acm-key-type-tag { opacity:.7; border:1px solid var(--SmartThemeBorderColor); padding:0 5px; border-radius:999px; }
+.acm-cd-running { color:#ef6c00; }
+.acm-cd-expired { color:#2e7d32; font-weight:bold; }
+.api-config-item.acm-active { border-color:var(--SmartThemeEmColor); box-shadow:0 0 0 2px var(--SmartThemeEmColor); }
+.acm-active-badge { margin-left:6px; font-size:11px; font-weight:bold; color:var(--SmartThemeEmColor); border:1px solid var(--SmartThemeEmColor); padding:0 6px; border-radius:999px; }
+.acm-group-rename { margin-left:auto; padding:2px 8px; font-size:12px; }

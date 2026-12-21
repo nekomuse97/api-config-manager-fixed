@@ -43,7 +43,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.4',
+    version: '1.3.1-fixed.5',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -83,6 +83,19 @@ const defaultSettings = {
     clipboardStash: '' // 剪切板暂存，持久保存，断网刷新不丢
 };
 
+// 内置地址模板（2026-12-21 查官方文档）：群友只发 key 时选模板贴 key 保存
+const URL_TEMPLATES = [
+    { name: '火山方舟 Coding Plan', url: 'https://ark.cn-beijing.volces.com/api/coding/v3', hint: 'Coding Plan 专用 /api/coding/v3；别填普通 /api/v3，不走套餐额度另收费' },
+    { name: '火山方舟 Agent Plan', url: 'https://ark.cn-beijing.volces.com/api/plan/v3', hint: 'Agent Plan 专用 /api/plan/v3，专属 key 与普通方舟 key 不通用' },
+    { name: '火山方舟普通API', url: 'https://ark.cn-beijing.volces.com/api/v3', hint: '普通按量 /api/v3，不是套餐额度' },
+    { name: 'OpenCode Go', url: 'https://opencode.ai/zen/go/v1', hint: 'Go 订阅线 zen/go/v1' },
+    { name: 'OpenCode Zen', url: 'https://opencode.ai/zen/v1', hint: 'Zen 按量线 zen/v1，免费模型也在这条' },
+    { name: '硅基流动国内站', url: 'https://api.siliconflow.cn/v1', hint: '国内站 .cn/v1，模型名常带 Pro/ 前缀' },
+    { name: '硅基流动国际站', url: 'https://api.siliconflow.com/v1', hint: '国际站 .com/v1，与国内站账号不通用' },
+    { name: 'DeepSeek官方', url: 'https://api.deepseek.com/v1', hint: '官方 base 不带 v1，酒馆填 /v1 兼容写法' },
+    { name: 'NVIDIA NIM', url: 'https://integrate.api.nvidia.com/v1', hint: 'NVIDIA 官方目录 integrate.api.nvidia.com/v1，key 以 nvapi- 开头' },
+    { name: 'AMD Token Lab', url: 'https://api.tokenlab.amd.com/v1', hint: 'AMD AI Developer Program 的 Token Lab' },
+];
 const GROUP_TEMPLATES = ['RPM1', 'RPM2', 'RPM3', 'RPM5', '公益站', '官方', '备用', '新鲜鸡蛋'];
 
 function escHtml(v) {
@@ -110,6 +123,54 @@ function parseModels(value) {
 function getConfigModels(config) {
     const models = parseModels(config?.models?.length ? config.models : config?.model);
     return models;
+}
+
+// 多 key：同地址多 key（群友鸡蛋），每 key 备注来源/类型/冷却
+const KEY_TYPES = ['自有', '周限', '月限', '一次性', '日限'];
+function getConfigKeys(config) {
+    if (Array.isArray(config?.keys) && config.keys.length) return config.keys;
+    if (config?.key) return [{ value: config.key, type: '自有' }];
+    return [];
+}
+function keyTail(v) { const t = String(v || ''); return t.length <= 4 ? t : '…' + t.slice(-4); }
+function cooldownInfo(entry) {
+    if (!entry?.cooldownStartAt) return null;
+    const hours = Number(entry.cooldownHours) || 0;
+    const end = entry.cooldownStartAt + hours * 3600e3;
+    const remainMs = end - Date.now();
+    return { end, remainMs, expired: remainMs <= 0 };
+}
+function fmtRemain(ms) {
+    if (ms <= 0) return '已到期';
+    const totalMin = Math.ceil(ms / 60e3);
+    const h = Math.floor(totalMin / 60), m = totalMin % 60;
+    if (h >= 24) return `${Math.floor(h/24)}天${h%24}小时`;
+    return h ? `${h}小时${m}分` : `${m}分`;
+}
+// 从报错文本解析冷却：Retry-After秒 / retry in Xh Ym / X小时 / 重置时间
+function parseCooldownHours(text) {
+    const t = String(text || '');
+    let m;
+    if ((m = t.match(/retry[-_ ]?after["']?\s*[:=]\s*(\d+)/i))) return Math.max(0.01, Number(m[1]) / 3600);
+    if ((m = t.match(/retry in\s*(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+(?:\.\d+)?)\s*m)?/i)) && (m[1] || m[2]))
+        return Number(m[1] || 0) + Number(m[2] || 0) / 60;
+    if ((m = t.match(/(\d+(?:\.\d+)?)\s*(?:hours?|小时)/i))) return Number(m[1]);
+    if ((m = t.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|分钟|分(?!钟))/i))) return Number(m[1]) / 60;
+    if ((m = t.match(/(?:retry|try again)[^0-9]{0,12}(\d+(?:\.\d+)?)\s*(?:seconds?|秒|s\b)/i))) return Number(m[1]) / 3600;
+    if ((m = t.match(/(?:reset|重置|恢复|冷却到|until)[^0-9]{0,12}(\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?)/i))) {
+        const d = new Date(m[1].replace(/\//g, '-').replace(' ', 'T'));
+        if (!isNaN(d)) return Math.max(0.01, (d - Date.now()) / 3600e3);
+    }
+    if ((m = t.match(/(?:reset|重置|恢复)[^0-9]{0,8}(\d{1,2}):(\d{2})/i))) {
+        const d = new Date(); d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+        if (d <= new Date()) d.setDate(d.getDate() + 1);
+        return (d - Date.now()) / 3600e3;
+    }
+    return null;
+}
+function startCooldown(entry, hours) {
+    entry.cooldownHours = Math.round(hours * 100) / 100;
+    entry.cooldownStartAt = Date.now();
 }
 
 // 获取模型后暂存的全量列表（不进配置，只有 pin 的进）
@@ -214,7 +275,7 @@ function setReverseProxyFields(reverseProxy, proxyPassword) {
     }
 }
 
-async function setSourceSecretIfProvided(source, configName, value, config) {
+async function setSourceSecretIfProvided(source, configName, value, config, keyEntry) {
     const normalized = normalizeSource(source);
     const secretKey = SOURCE_SECRET_KEYS[normalized];
     if (!secretKey || !value) return;
@@ -225,8 +286,8 @@ async function setSourceSecretIfProvided(source, configName, value, config) {
         await readSecretState();
     }
 
-    const knownId =
-        (config?.secretIds && typeof config.secretIds === 'object' && config.secretIds[secretKey]) ||
+    const knownId = keyEntry?.secretId ||
+        (config?.secretIds && typeof config.secretIds === 'object' && config.secretIds[secretKey] && config.key === value && config.secretIds[secretKey]) ||
         (normalized === CHAT_COMPLETION_SOURCES.CUSTOM ? config?.secretId : null);
 
     const secrets = Array.isArray(secret_state?.[secretKey]) ? secret_state[secretKey] : [];
@@ -242,6 +303,7 @@ async function setSourceSecretIfProvided(source, configName, value, config) {
     const id = await ensureSecretActive(secretKey, value, label);
     if (!id) return;
 
+    if (keyEntry) keyEntry.secretId = id;
     if (!config.secretIds || typeof config.secretIds !== 'object') {
         config.secretIds = {};
     }
@@ -288,6 +350,10 @@ function initSettings() {
             config.secretIds = { [SECRET_KEYS.CUSTOM]: config.secretId };
         }
 
+        // 多 key 迁移：旧单 key 转 keys 数组
+        if (!Array.isArray(config.keys) || !config.keys.length) {
+            config.keys = config.key ? [{ value: config.key, type: '自有' }] : [];
+        }
         // 多模型迁移：旧单 model 转 models 数组，model 保留首个兼容旧版
         const models = getConfigModels(config);
         if (models.length) {
@@ -306,7 +372,7 @@ async function getCurrentApiConfig() {
 }
 
 // 应用配置到表单
-async function applyConfig(config, modelOverride) {
+async function applyConfig(config, modelOverride, keyIndexOverride) {
     try {
         if (!$('#api_button_openai').length || !$('#chat_completion_source').length) {
             throw new Error('未找到API连接界面元素，请在OpenAI/Chat Completions设置页使用此扩展');
@@ -331,8 +397,14 @@ async function applyConfig(config, modelOverride) {
             setReverseProxyFields(config.reverseProxy, config.proxyPassword);
         }
 
-        // 通过secrets系统设置密钥（仅在配置里填写了key时覆盖/激活）
-        await setSourceSecretIfProvided(source, config.name, config.key, config);
+        // 多 key：选定 key 应用，url 不变只换 key
+        const keys = getConfigKeys(config);
+        const keyIdx = (keyIndexOverride != null && keys[keyIndexOverride]) ? keyIndexOverride
+            : (keys[config.activeKeyIndex] ? config.activeKeyIndex : 0);
+        const keyEntry = keys[keyIdx];
+        if (keyEntry) { config.keys = keys; config.activeKeyIndex = keyIdx; config.key = keyEntry.value; }
+        await setSourceSecretIfProvided(source, config.name, keyEntry ? keyEntry.value : config.key, config, keyEntry);
+        extension_settings[MODULE_NAME].activeConfig = { name: config.name, url: config.customUrl || config.url || '', keyTail: keyEntry ? keyTail(keyEntry.value) : '', at: Date.now() };
 
         config.lastUsedAt = Date.now();
         saveSettingsDebounced();
@@ -356,6 +428,11 @@ async function applyConfig(config, modelOverride) {
 
         // 自动重新连接
         $('#api_button_openai').trigger('click');
+        // 应用后自动检测 key 活否（不阻塞连接）；失败且报错带冷却信息则自动开始倒计时
+        checkConfigHealth(extension_settings[MODULE_NAME].configs.indexOf(config), keyEntry?.value, keyEntry).then(h => {
+            if (h?.status === 'alive') toastr.success(`key ${keyEntry ? keyTail(keyEntry.value) : ''} 检测活`, 'API配置管理器');
+            else if (h?.status === 'dead') toastr.warning(`key 检测疑似死链${h.detail ? '：' + h.detail : ''}`, 'API配置管理器');
+        }).catch(() => {});
 
         // 监听连接状态变化，连接成功后立即设置模型
         if (chosenModel) {
@@ -455,7 +532,7 @@ async function fetchAvailableModels() {
     const source = normalizeSource($('#api-config-source').val());
 
     const customUrl = $('#api-config-url').val().trim();
-    const apiKey = $('#api-config-key').val().trim();
+    const apiKey = ($('.acm-key-value').first().val() || '').trim();
     const reverseProxy = $('#api-config-reverse-proxy').val().trim();
     const proxyPassword = $('#api-config-proxy-password').val().trim();
 
@@ -523,6 +600,43 @@ async function fetchAvailableModels() {
     }
 }
 
+function mergeKeyState(config, previousConfig) {
+    const prev = getConfigKeys(previousConfig || {});
+    for (const k of (config.keys || [])) {
+        const old = prev.find(x => x.value === k.value);
+        if (old) { k.secretId = old.secretId; k.cooldownStartAt = old.cooldownStartAt; if (!k.cooldownHours) k.cooldownHours = old.cooldownHours; }
+    }
+    config.activeKeyIndex = previousConfig?.activeKeyIndex;
+}
+function keyRowHtml(k = {}) {
+    const typeOpts = KEY_TYPES.map(t => `<option value="${t}"${k.type === t ? ' selected' : ''}>${t}</option>`).join('');
+    return `<div class="acm-key-row">
+        <input type="password" class="text_pole acm-key-value" placeholder="API密钥" value="${escHtml(k.value || '')}">
+        <input type="text" class="text_pole acm-key-source" placeholder="来源/群友ID" value="${escHtml(k.source || '')}">
+        <select class="text_pole acm-key-type">${typeOpts}</select>
+        <input type="number" class="text_pole acm-key-cooldown" placeholder="冷却小时" min="0" step="0.5" value="${k.cooldownHours ?? ''}">
+        <button class="menu_button acm-key-del" title="删此key">✕</button>
+    </div>`;
+}
+function renderKeyRows(keys) {
+    const list = (keys && keys.length) ? keys : [{}];
+    $('#api-config-keys').html(list.map(keyRowHtml).join(''));
+}
+function collectFormKeys() {
+    const out = [];
+    $('#api-config-keys .acm-key-row').each(function() {
+        const value = $(this).find('.acm-key-value').val().trim();
+        if (!value) return;
+        out.push({
+            value,
+            source: $(this).find('.acm-key-source').val().trim() || undefined,
+            type: $(this).find('.acm-key-type').val(),
+            cooldownHours: parseFloat($(this).find('.acm-key-cooldown').val()) || undefined,
+        });
+    });
+    return out;
+}
+
 // 保存新配置（从用户输入）
 async function saveNewConfig() {
     const name = $('#api-config-name').val().trim();
@@ -530,7 +644,8 @@ async function saveNewConfig() {
     const source = normalizeSource($('#api-config-source').val());
 
     const customUrl = $('#api-config-url').val().trim();
-    const key = $('#api-config-key').val().trim();
+    const formKeys = collectFormKeys();
+    const key = formKeys[0]?.value || '';
     const reverseProxy = $('#api-config-reverse-proxy').val().trim();
     const proxyPassword = $('#api-config-proxy-password').val().trim();
     const models = parseModels($('#api-config-model').val());
@@ -565,11 +680,33 @@ async function saveNewConfig() {
         proxyPassword: source === CHAT_COMPLETION_SOURCES.MAKERSUITE ? proxyPassword : undefined,
         model: model || undefined,
         models: models.length ? models : undefined,
+        keys: formKeys.length ? formKeys : undefined,
         note: note || undefined,
         favorite: favorite || undefined,
         secretId: undefined,
         secretIds: undefined,
     };
+
+    // 同地址已存在：提示合并为该配置的新 key，或仍新建（重分组只改名合并，不动配置内容）
+    if (editingIndex < 0 && source === CHAT_COMPLETION_SOURCES.CUSTOM && customUrl) {
+        const norm = u => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+        const dup = extension_settings[MODULE_NAME].configs.find(c => c.name !== name && norm(c.customUrl || c.url) === norm(customUrl));
+        if (dup && formKeys.length) {
+            const merge = confirm(`这个地址已有配置「${dup.name}」（分组：${dup.group || '未分组'}）。\n\n确定 = 把填的 key 合并进该配置（多 key）\n取消 = 仍新建一条配置`);
+            if (merge) {
+                dup.keys = getConfigKeys(dup);
+                let added = 0;
+                for (const k of formKeys) if (!dup.keys.some(x => x.value === k.value)) { dup.keys.push(k); added++; }
+                if (!dup.key && dup.keys[0]) dup.key = dup.keys[0].value;
+                saveSettingsDebounced();
+                renderKeyRows([]); $('#api-config-name').val(''); $('#api-config-url').val('');
+                refreshGroupOptions(); renderConfigList();
+                toastr.success(added ? `已合并 ${added} 个 key 到「${dup.name}」` : `key 已存在于「${dup.name}」，未重复添加`, 'API配置管理器');
+                if ($('#api-config-apply-after-save').prop('checked')) await applyConfig(dup, null, dup.keys.length - 1);
+                return;
+            }
+        }
+    }
 
     if (editingIndex >= 0) {
         // 更新现有配置（编辑模式）
@@ -586,6 +723,7 @@ async function saveNewConfig() {
         }
         config.lastUsedAt = previousConfig?.lastUsedAt;
         config.health = previousConfig?.health;
+        mergeKeyState(config, previousConfig);
 
         extension_settings[MODULE_NAME].configs[editingIndex] = config;
         toastr.success(`已更新配置: ${name}`, 'API配置管理器');
@@ -611,6 +749,7 @@ async function saveNewConfig() {
             }
             config.lastUsedAt = previousConfig?.lastUsedAt;
             config.health = previousConfig?.health;
+            mergeKeyState(config, previousConfig);
 
             extension_settings[MODULE_NAME].configs[existingIndex] = config;
             toastr.success(`已更新配置: ${name}`, 'API配置管理器');
@@ -626,7 +765,7 @@ async function saveNewConfig() {
     $('#api-config-name').val('');
     $('#api-config-group').val('');
     $('#api-config-url').val('');
-    $('#api-config-key').val('');
+    renderKeyRows([]);
     $('#api-config-reverse-proxy').val('');
     $('#api-config-proxy-password').val('');
     $('#api-config-model').val('');
@@ -634,8 +773,11 @@ async function saveNewConfig() {
     $('#api-config-favorite').prop('checked', false);
     $('#api-config-model-picker').hide();
     updateFormBySource($('#api-config-source').val());
+    renderKeyRows([]);
     refreshGroupOptions();
     renderConfigList();
+    // 冷却倒计时每分钟刷新显示
+    setInterval(() => { if ($('#api-config-list').length) renderConfigList(); }, 60000);
     if (applyAfterSave) {
         await applyConfig(config);
     }
@@ -645,7 +787,7 @@ function updateFormBySource(sourceValue) {
     const source = normalizeSource(sourceValue);
 
     const $customUrl = $('#api-config-url');
-    const $apiKey = $('#api-config-key');
+    const $apiKey = $('#api-config-keys, #api-config-add-key');
     const $reverseProxy = $('#api-config-reverse-proxy');
     const $proxyPassword = $('#api-config-proxy-password');
     const $fetchModels = $('#api-config-fetch-models');
@@ -653,14 +795,14 @@ function updateFormBySource(sourceValue) {
 
     if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
         $customUrl.show().attr('placeholder', 'Custom API URL (例如: https://api.openai.com/v1)');
-        $apiKey.show().attr('placeholder', 'Custom API密钥 (可选)');
+        $apiKey.show();
         $reverseProxy.hide();
         $proxyPassword.hide();
         $fetchModels.prop('disabled', false);
         $hint.text('Custom：使用OpenAI兼容接口（可用于反代OpenAI兼容服务）。');
     } else if (source === CHAT_COMPLETION_SOURCES.MAKERSUITE) {
         $customUrl.hide();
-        $apiKey.show().attr('placeholder', 'Google AI Studio API Key (可选；不填则使用酒馆已保存的密钥)');
+        $apiKey.show();
         $reverseProxy.show().attr('placeholder', '反代服务器URL (可选；留空使用默认)');
         $proxyPassword.show().attr('placeholder', '反代密码/Key (可选；反代需要时填写)');
         $fetchModels.prop('disabled', false);
@@ -813,7 +955,7 @@ function refreshGroupOptions() {
 }
 
 // 站点检测：直连 /models，不写 secrets
-async function checkConfigHealth(index) {
+async function checkConfigHealth(index, keyOverride, keyEntry) {
     const config = extension_settings[MODULE_NAME].configs[index];
     if (!config) return;
     const source = normalizeSource(config.source);
@@ -823,7 +965,8 @@ async function checkConfigHealth(index) {
         if (!base) { config.health = { status: 'unknown', checkedAt: Date.now(), detail: '无URL' }; }
         else {
             modelsUrl = base.endsWith('/models') ? base : `${base}/models`;
-            if (config.key) headers['Authorization'] = `Bearer ${config.key}`;
+            const hk = keyOverride || getConfigKeys(config)[config.activeKeyIndex || 0]?.value || config.key;
+            if (hk) headers['Authorization'] = `Bearer ${hk}`;
         }
     } else if (config.reverseProxy) {
         modelsUrl = `${String(config.reverseProxy).replace(/\/+$/, '')}/v1/models`;
@@ -841,8 +984,15 @@ async function checkConfigHealth(index) {
         try {
             const resp = await fetch(modelsUrl, { method: 'GET', headers, cache: 'no-cache', signal: ctrl.signal });
             if (resp.ok) config.health = { status: 'alive', checkedAt: Date.now() };
-            else if (resp.status === 401 || resp.status === 403) config.health = { status: 'unknown', checkedAt: Date.now(), detail: `HTTP ${resp.status} 密钥/权限` };
-            else config.health = { status: 'dead', checkedAt: Date.now(), detail: `HTTP ${resp.status}` };
+            else {
+                let bodyText = '';
+                try { bodyText = await resp.text(); } catch (e) {}
+                const retryAfter = resp.headers.get('retry-after');
+                const hours = parseCooldownHours((retryAfter ? `Retry-After: ${retryAfter} ` : '') + bodyText);
+                if (hours && keyEntry) { startCooldown(keyEntry, hours); toastr.warning(`已从报错解析冷却 ${fmtRemain(hours * 3600e3)}，倒计时开始`, 'API配置管理器'); }
+                if (resp.status === 401 || resp.status === 403 || resp.status === 429) config.health = { status: 'unknown', checkedAt: Date.now(), detail: `HTTP ${resp.status}${hours ? ' 冷却' + fmtRemain(hours * 3600e3) : ' 密钥/权限'}` };
+                else config.health = { status: 'dead', checkedAt: Date.now(), detail: `HTTP ${resp.status}` };
+            }
         } catch (e) {
             // 超时判死；TypeError 多为跨域拦截，判未知不误杀
             config.health = e.name === 'AbortError'
@@ -894,28 +1044,46 @@ function renderStashExtract() {
     }
     let html = '';
     urls.forEach(u => { html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(u)}</span><button class="menu_button api-config-stash-fill" data-target="#api-config-url" data-val="${escHtml(u)}">填URL</button></div>`; });
-    keys.forEach(k => { html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(k)}</span><button class="menu_button api-config-stash-fill" data-target="#api-config-key" data-val="${escHtml(k)}">填Key</button></div>`; });
+    keys.forEach(k => { html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(k)}</span><button class="menu_button api-config-stash-fill" data-target="key" data-val="${escHtml(k)}">填Key</button></div>`; });
     box.html(html);
 }
 
 
 function buildConfigItem(config, index) {
+    const active = extension_settings[MODULE_NAME].activeConfig;
+    const isActive = active && active.name === config.name;
+    const keys = getConfigKeys(config);
+    const keyRows = keys.length ? `<div class="acm-card-keys">${keys.map((k, ki) => {
+        const cd = cooldownInfo(k);
+        const cdHtml = cd ? (cd.expired
+            ? `<span class="acm-cd-expired">⏰ 冷却到期可蹬</span>`
+            : `<span class="acm-cd-running">冷却剩余 ${fmtRemain(cd.remainMs)}（${fmtTime(cd.end)}）</span>`) : '';
+        return `<div class="acm-card-key${cd?.expired ? ' expired' : ''}${isActive && config.activeKeyIndex === ki ? ' active-key' : ''}">
+            <span class="acm-key-tail">${escHtml(keyTail(k.value))}</span>
+            ${k.source ? `<span class="acm-key-src">${escHtml(k.source)}</span>` : ''}
+            <span class="acm-key-type-tag">${escHtml(k.type || '自有')}</span>${cdHtml}
+            <button class="menu_button acm-apply-key" data-index="${index}" data-key-index="${ki}">用此key</button>
+            <button class="menu_button acm-mark-cooldown" data-index="${index}" data-key-index="${ki}">撞墙冷却</button>
+            ${k.cooldownStartAt ? `<button class="menu_button acm-clear-cooldown" data-index="${index}" data-key-index="${ki}">清冷却</button>` : ''}
+        </div>`;
+    }).join('')}</div>` : '';
     const sourceLabel = getSourceLabel(config.source);
     const models = getConfigModels(config);
     const modelButtons = models.length > 1
         ? `<div class="api-config-model-btns">${models.map((m, i) => `<button class="menu_button api-config-apply-model" data-index="${index}" data-model="${escHtml(m)}" title="用此模型应用（url+key 不变）">模型${i + 1} · ${escHtml(m)}</button>`).join('')}</div>`
         : '';
     return $(`
-        <div class="api-config-item">
+        <div class="api-config-item${isActive ? ' acm-active' : ''}">
             <div class="api-config-info">
                 <div class="api-config-name">
                     ${config.favorite ? '★ ' : ''}${escHtml(config.name)}
                     <span class="api-config-source-tag">${escHtml(sourceLabel)}</span>
-                    ${healthBadge(config)}
+                    ${healthBadge(config)}${isActive ? '<span class="acm-active-badge">当前生效</span>' : ''}
                 </div>
                 ${config.note ? `<div class="api-config-note">${escHtml(config.note)}</div>` : ''}
                 ${models.length ? `<div class="api-config-model">${models.length > 1 ? '模型: ' : '首选模型: '}${escHtml(models.join(' / '))}</div>` : '<div class="api-config-no-model">未设置模型</div>'}
                 ${modelButtons}
+                ${keyRows}
                 ${config.lastUsedAt ? `<div class="api-config-lastused">最近使用 ${fmtTime(config.lastUsedAt)}</div>` : ''}
             </div>
             <div class="api-config-actions">
@@ -969,6 +1137,7 @@ function renderConfigList() {
                 <i class="fa-solid fa-chevron-down"></i>
                 <span>${escHtml(groupName)}</span>
                 <span class="api-config-group-count">(${groupItems.length})</span>
+                <button class="menu_button acm-group-rename" data-group="${escHtml(groupName)}" title="改名/合并到已有分组">重分组</button>
             </div>
         `);
 
@@ -999,7 +1168,7 @@ function editConfig(index) {
     $('#api-config-group').val(config.group || '');
     $('#api-config-source').val(normalizeSource(config.source)).trigger('change');
     $('#api-config-url').val((typeof config.customUrl === 'string' ? config.customUrl : config.url) || '');
-    $('#api-config-key').val(config.key || '');
+    renderKeyRows(getConfigKeys(config));
     $('#api-config-reverse-proxy').val(config.reverseProxy || '');
     $('#api-config-proxy-password').val(config.proxyPassword || '');
     $('#api-config-model').val(getConfigModels(config).join(', '));
@@ -1034,7 +1203,7 @@ function cancelEditConfig() {
     $('#api-config-name').val('');
     $('#api-config-group').val('');
     $('#api-config-url').val('');
-    $('#api-config-key').val('');
+    renderKeyRows([]);
     $('#api-config-reverse-proxy').val('');
     $('#api-config-proxy-password').val('');
     $('#api-config-model').val('');
@@ -1088,8 +1257,11 @@ async function createUI() {
                                     <option value="${CHAT_COMPLETION_SOURCES.CUSTOM}">Custom (OpenAI兼容)</option>
                                     <option value="${CHAT_COMPLETION_SOURCES.MAKERSUITE}">Google AI Studio</option>
                                 </select>
+                                <select id="api-config-url-template" class="text_pole"><option value="">常用地址模板（选了自动填URL，贴key保存）</option>${URL_TEMPLATES.map((t,i)=>`<option value="${i}">${t.name} · ${t.url}</option>`).join('')}</select>
                                 <input type="text" id="api-config-url" placeholder="Custom API URL (例如: https://api.openai.com/v1)" class="text_pole">
-                                <input type="password" id="api-config-key" placeholder="API密钥 (可选)" class="text_pole">
+                                <div id="api-config-keys"></div>
+                                <button id="api-config-add-key" class="menu_button">+ 加一个 key（同地址多key/群友鸡蛋）</button>
+                                <small>每 key 可填来源群友ID、类型（周限/月限/一次性）、冷却小时；撞墙后在卡片点「撞墙冷却」开始倒计时。</small>
                                 <input type="text" id="api-config-reverse-proxy" placeholder="反代服务器URL (可选)" class="text_pole" style="display: none;">
                                 <input type="password" id="api-config-proxy-password" placeholder="反代密码/Token (可选)" class="text_pole" style="display: none;">
                                 <div class="flex-container flexGap5 model-input-container">
@@ -1114,6 +1286,7 @@ async function createUI() {
                         <div class="api-config-section">
                             <h4>已保存的配置</h4>
                             <button id="api-config-check-all" class="menu_button">检测全部站点</button>
+                            <button id="api-config-merge-case" class="menu_button" title="3RPM/3rpm 这类大小写重复分组并成一个">合并大小写重复分组</button>
                             <div id="api-config-list"></div>
                         </div>
                     </div>
@@ -1159,6 +1332,15 @@ function bindEvents() {
 
     // 获取模型列表
     $(document).on('click', '#api-config-fetch-models', fetchAvailableModels);
+
+    // 地址模板：选了自动填 url，名称空时带上模板名
+    $(document).on('change', '#api-config-url-template', function() {
+        const t = URL_TEMPLATES[parseInt($(this).val())];
+        if (!t) return;
+        $('#api-config-url').val(t.url).trigger('input');
+        if (!$('#api-config-name').val().trim()) $('#api-config-name').val(t.name);
+        toastr.info(t.hint, 'API配置管理器');
+    });
 
     // 切换来源（更新表单展示）
     $(document).on('change', '#api-config-source', function () {
@@ -1271,15 +1453,26 @@ function bindEvents() {
     });
     $(document).on('click', '#api-config-stash-extract', renderStashExtract);
     $(document).on('click', '.api-config-stash-fill', function() {
-        $($(this).data('target')).val($(this).data('val')).trigger('input');
+        const target = $(this).data('target');
+        if (target === 'key') {
+            let empty = $('.acm-key-value').filter((_, el) => !el.value).first();
+            if (!empty.length) { $('#api-config-keys').append(keyRowHtml({})); empty = $('.acm-key-value').last(); }
+            empty.val($(this).data('val')).trigger('input');
+        } else {
+            $(target).val($(this).data('val')).trigger('input');
+        }
         toastr.success('已填入', 'API配置管理器');
     });
     $(document).on('click', '#api-config-stash-sel-url, #api-config-stash-sel-key', function() {
         const ta = document.getElementById('api-config-stash');
         const sel = ta.value.substring(ta.selectionStart, ta.selectionEnd).trim();
         if (!sel) { toastr.warning('先在暂存框里选中文字', 'API配置管理器'); return; }
-        const target = this.id.endsWith('url') ? '#api-config-url' : '#api-config-key';
-        $(target).val(sel).trigger('input');
+        if (this.id.endsWith('url')) $('#api-config-url').val(sel).trigger('input');
+        else {
+            let empty = $('.acm-key-value').filter((_, el) => !el.value).first();
+            if (!empty.length) { $('#api-config-keys').append(keyRowHtml({})); empty = $('.acm-key-value').last(); }
+            empty.val(sel).trigger('input');
+        }
         toastr.success('已填入选中文字', 'API配置管理器');
     });
     $(document).on('click', '#api-config-stash-clear', function() {
@@ -1290,6 +1483,80 @@ function bindEvents() {
         saveSettingsDebounced();
     });
 
+    // 多 key 表单行增删
+    $(document).on('click', '#api-config-add-key', function() { $('#api-config-keys').append(keyRowHtml({})); });
+    $(document).on('click', '.acm-key-del', function() {
+        if ($('#api-config-keys .acm-key-row').length <= 1) { $(this).closest('.acm-key-row').find('input').val(''); return; }
+        $(this).closest('.acm-key-row').remove();
+    });
+    // 卡片点 key 应用（url 不变换 key）
+    $(document).on('click', '.acm-apply-key', async function() {
+        const index = parseInt($(this).data('index'));
+        await applyConfig(extension_settings[MODULE_NAME].configs[index], null, parseInt($(this).data('key-index')));
+    });
+    // 撞墙标记冷却：优先粘贴报错解析，解析不到手动填小时
+    $(document).on('click', '.acm-mark-cooldown', function() {
+        const config = extension_settings[MODULE_NAME].configs[parseInt($(this).data('index'))];
+        const entry = getConfigKeys(config)[parseInt($(this).data('key-index'))];
+        if (!entry) return;
+        config.keys = getConfigKeys(config);
+        const pasted = prompt('粘贴报错文本自动解析冷却（Retry-After/小时/重置时间），没有就留空确定后手动填小时：', '');
+        if (pasted === null) return;
+        let hours = pasted ? parseCooldownHours(pasted) : null;
+        if (!hours) {
+            const manual = prompt('冷却多少小时？（周限168 / 月限720 / 日限24）', String(entry.cooldownHours || (entry.type === '周限' ? 168 : entry.type === '月限' ? 720 : entry.type === '日限' ? 24 : '')));
+            if (manual === null) return;
+            hours = parseFloat(manual);
+        }
+        if (!hours || hours <= 0) { toastr.warning('没解析到冷却时长', 'API配置管理器'); return; }
+        startCooldown(entry, hours);
+        saveSettingsDebounced(); renderConfigList();
+        toastr.success(`冷却倒计时开始，${fmtRemain(hours * 3600e3)} 后到期可蹬`, 'API配置管理器');
+    });
+    $(document).on('click', '.acm-clear-cooldown', function() {
+        const config = extension_settings[MODULE_NAME].configs[parseInt($(this).data('index'))];
+        const entry = getConfigKeys(config)[parseInt($(this).data('key-index'))];
+        if (entry) { delete entry.cooldownStartAt; saveSettingsDebounced(); renderConfigList(); }
+    });
+    // 重分组：分组批量改名/合并
+    $(document).on('click', '.acm-group-rename', function(e) {
+        e.stopPropagation();
+        const oldName = $(this).data('group');
+        const existing = [...new Set(extension_settings[MODULE_NAME].configs.map(c => c.group).filter(Boolean))];
+        const newName = prompt(`把分组「${oldName}」改名为（填已有分组名即合并）：\n已有：${existing.join(' / ')}\n模板：${GROUP_TEMPLATES.join(' / ')}`, oldName === '未分组' ? '' : oldName);
+        if (newName === null) return;
+        const target = newName.trim();
+        let n = 0;
+        for (const c of extension_settings[MODULE_NAME].configs) {
+            if ((c.group || '未分组') === oldName) { c.group = target || undefined; n++; }
+        }
+        const cg = extension_settings[MODULE_NAME].collapsedGroups;
+        if (cg[oldName] !== undefined) { cg[target || '未分组'] = cg[oldName]; delete cg[oldName]; }
+        saveSettingsDebounced(); refreshGroupOptions(); renderConfigList();
+        toastr.success(`已把 ${n} 条配置移到分组「${target || '未分组'}」`, 'API配置管理器');
+    });
+    // 合并大小写重复分组（3RPM/3rpm）
+    $(document).on('click', '#api-config-merge-case', function() {
+        const byLower = {};
+        for (const c of extension_settings[MODULE_NAME].configs) {
+            if (!c.group) continue;
+            const k = c.group.toLowerCase();
+            byLower[k] = byLower[k] || {};
+            byLower[k][c.group] = (byLower[k][c.group] || 0) + 1;
+        }
+        let merged = 0;
+        for (const variants of Object.values(byLower)) {
+            const names = Object.keys(variants);
+            if (names.length < 2) continue;
+            const keep = names.sort((a, b) => variants[b] - variants[a])[0];
+            for (const c of extension_settings[MODULE_NAME].configs) {
+                if (c.group && names.includes(c.group) && c.group !== keep) { c.group = keep; merged++; }
+            }
+        }
+        saveSettingsDebounced(); refreshGroupOptions(); renderConfigList();
+        toastr.success(merged ? `已合并 ${merged} 条到同名分组` : '没有大小写重复分组', 'API配置管理器');
+    });
+
     // 删除配置
     $(document).on('click', '.api-config-delete', function() {
         const index = parseInt($(this).data('index'));
@@ -1297,7 +1564,7 @@ function bindEvents() {
     });
 
     // 回车保存配置
-    $(document).on('keypress', '#api-config-name, #api-config-url, #api-config-key, #api-config-reverse-proxy, #api-config-proxy-password, #api-config-model', function(e) {
+    $(document).on('keypress', '#api-config-name, #api-config-url, #api-config-reverse-proxy, #api-config-proxy-password, #api-config-model', function(e) {
         if (e.which === 13) {
             saveNewConfig();
         }
@@ -1313,8 +1580,10 @@ async function initExtension() {
     let stashVal = extension_settings[MODULE_NAME].clipboardStash || '';
     if (!stashVal) { try { stashVal = localStorage.getItem('acm-clipboard-stash') || ''; } catch (e) {} }
     $('#api-config-stash').val(stashVal);
+    renderKeyRows([]);
     refreshGroupOptions();
     renderConfigList();
+    setInterval(() => { if ($('#api-config-list').length) renderConfigList(); }, 60000);
 
     // 不再启动时自动查更新（拖慢加载且弹窗打扰），手动点更新按钮查
 }
