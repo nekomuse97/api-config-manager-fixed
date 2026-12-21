@@ -25,6 +25,10 @@ https://github.com/nekomuse97/api-config-manager-fixed
 原作者 Lorenzzz-Elio，许可证见 LICENSE。
 
 
+## fixed.3 新增
+
+- 面板头部「更新本插件」按钮：只更新本扩展（自动认目录名 + discover 判 global/local，走 /api/extensions/version + /api/extensions/update），不用 Update all 刷全插件库，更新完提示刷新页面。
+
 ## fixed.2 新增
 - 收藏置顶收纳区，点一条应用；记录最近使用时间。
 - 站点检测（单个/全部）：死链红标不删、活绿标、跨域未知，显示检测时间。

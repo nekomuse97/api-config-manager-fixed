@@ -43,10 +43,38 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.2',
-    author: 'Lorenzzz-Elio',
-    repository: 'https://github.com/Lorenzzz-Elio/api-config-manager'
+    version: '1.3.1-fixed.3',
+    author: 'Lorenzzz-Elio, fixed by nekomuse97',
+    repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
+
+// 本扩展在 third-party 下的目录名：从自身模块 URL 推导，
+// 云酒馆装的是 api-config-manager-fixed，本地可能是 api-config-manager，都能认。
+function getSelfFolderName() {
+    try {
+        const parts = new URL(import.meta.url).pathname.split('/').filter(Boolean);
+        const idx = parts.lastIndexOf('third-party');
+        if (idx >= 0 && parts[idx + 1]) return decodeURIComponent(parts[idx + 1]);
+    } catch (e) { /* fall through */ }
+    return 'api-config-manager-fixed';
+}
+
+// 查 /api/extensions/discover 判本扩展是 global 还是 local（猫窝卡带同款做法）
+async function resolveSelfExtension() {
+    const folderName = getSelfFolderName();
+    let isGlobal = false;
+    try {
+        const resp = await fetch('/api/extensions/discover', { headers: getRequestHeaders() });
+        if (resp.ok) {
+            const list = await resp.json();
+            const match = Array.isArray(list)
+                ? list.find(x => x && (x.name === `third-party/${folderName}` || x.name === folderName))
+                : null;
+            if (match) isGlobal = match.type === 'global';
+        }
+    } catch (e) { /* discover 失败按 local 处理，服务端会再校验 */ }
+    return { folderName, isGlobal };
+}
 
 // 默认设置
 const defaultSettings = {
@@ -599,122 +627,105 @@ function updateFormBySource(sourceValue) {
     }
 }
 
-// 检查更新
+// 检查更新：GitHub Contents API 读远程 manifest（无 CDN 缓存延迟，猫窝卡带同款）
 async function checkForUpdates() {
-    try {
-        const response = await fetch(`${EXTENSION_INFO.repository}/raw/main/manifest.json`);
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-
-        const remoteManifest = await response.json();
-        const currentVersion = EXTENSION_INFO.version;
-        const remoteVersion = remoteManifest.version;
-
-
-
-        if (compareVersions(remoteVersion, currentVersion) > 0) {
+    const urls = [
+        'https://api.github.com/repos/nekomuse97/api-config-manager-fixed/contents/manifest.json',
+        'https://raw.githubusercontent.com/nekomuse97/api-config-manager-fixed/main/manifest.json',
+    ];
+    let lastErr = null;
+    for (const url of urls) {
+        try {
+            const response = await fetch(`${url}?t=${Date.now()}`, {
+                cache: 'no-store',
+                headers: url.includes('api.github.com') ? { Accept: 'application/vnd.github.raw+json' } : {},
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const remoteManifest = await response.json();
+            const currentVersion = EXTENSION_INFO.version;
+            const remoteVersion = remoteManifest.version;
             return {
-                hasUpdate: true,
+                hasUpdate: compareVersions(remoteVersion, currentVersion) > 0,
                 currentVersion,
                 remoteVersion,
-                changelog: remoteManifest.changelog || '无更新日志'
             };
-        }
-
-        return { hasUpdate: false, currentVersion };
-    } catch (error) {
-        console.error('检查更新失败:', error);
-        throw error;
+        } catch (e) { lastErr = e; }
     }
+    throw lastErr || new Error('检查更新失败');
 }
 
-// 版本比较函数
+// 版本比较：1.3.1-fixed.3 这类后缀按数字段比
 function compareVersions(version1, version2) {
-    const v1parts = version1.split('.').map(Number);
-    const v2parts = version2.split('.').map(Number);
-
+    const parse = v => String(v).split(/[^0-9]+/).filter(Boolean).map(Number);
+    const v1parts = parse(version1);
+    const v2parts = parse(version2);
     for (let i = 0; i < Math.max(v1parts.length, v2parts.length); i++) {
         const v1part = v1parts[i] || 0;
         const v2part = v2parts[i] || 0;
-
         if (v1part > v2part) return 1;
         if (v1part < v2part) return -1;
     }
-
     return 0;
 }
 
-// 自动更新扩展
+// 自更新：只更新本扩展（服务端 git pull 本目录），不走 Update all
 async function updateExtension() {
     const button = $('#api-config-update');
-    const originalText = button.text();
-    button.text('更新中...').prop('disabled', true);
+    const originalHtml = button.html();
+    button.html('<i class="fa-solid fa-spinner fa-spin"></i> 更新中...').prop('disabled', true);
 
     try {
-        // 使用SillyTavern的官方扩展更新API
+        const { folderName, isGlobal } = await resolveSelfExtension();
         const response = await fetch('/api/extensions/update', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify({
-                extensionName: 'api-config-manager',
-                global: true // 第三方扩展通常是全局的
-            })
+            body: JSON.stringify({ extensionName: folderName, global: isGlobal }),
         });
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new Error(`更新请求失败: ${response.status} - ${errorText}`);
+            throw new Error(`${response.status} ${errorText || response.statusText}`);
         }
 
         const result = await response.json();
-
         if (result.isUpToDate) {
-            toastr.info('扩展已是最新版本', 'API配置管理器');
+            toastr.info(`已是最新版本 v${EXTENSION_INFO.version}`, 'API配置管理器');
         } else {
-            toastr.success('扩展已成功更新！请刷新页面以应用更新', 'API配置管理器');
-
-            // 显示更新成功对话框
-            const shouldReload = confirm('扩展已成功更新！是否立即刷新页面以应用更新？');
-            if (shouldReload) {
+            toastr.success(`已更新到 ${result.shortCommitHash || '新版'}，刷新页面生效`, 'API配置管理器');
+            if (confirm('本插件已更新完成，是否立即刷新页面生效？')) {
                 location.reload();
             }
         }
-
     } catch (error) {
-        console.error('更新过程中发生错误:', error);
-        toastr.error(`更新失败: ${error.message}`, 'API配置管理器');
+        console.error('自更新失败:', error);
+        toastr.error(`更新失败: ${error.message}（global 扩展需管理员权限时也会这样）`, 'API配置管理器');
     } finally {
-        button.text(originalText).prop('disabled', false);
+        button.html(originalHtml).prop('disabled', false);
     }
 }
 
-// 检查扩展版本状态
+// 检查扩展版本状态：先问服务端 git 是否落后，再比远程 manifest 版本号
 async function checkExtensionStatus() {
+    const { folderName, isGlobal } = await resolveSelfExtension();
     try {
         const response = await fetch('/api/extensions/version', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify({
-                extensionName: 'api-config-manager',
-                global: true
-            })
+            body: JSON.stringify({ extensionName: folderName, global: isGlobal }),
         });
-
         if (response.ok) {
             const result = await response.json();
-            return {
-                hasUpdate: !result.isUpToDate,
-                currentVersion: EXTENSION_INFO.version,
-                remoteUrl: result.remoteUrl,
-                commitHash: result.currentCommitHash
-            };
+            if (typeof result.isUpToDate === 'boolean' && !result.isUpToDate) {
+                return { hasUpdate: true, currentVersion: EXTENSION_INFO.version, remoteUrl: result.remoteUrl };
+            }
+            if (result.isUpToDate) {
+                // git 已最新就不用再查 manifest
+                return { hasUpdate: false, currentVersion: EXTENSION_INFO.version, remoteUrl: result.remoteUrl };
+            }
         }
     } catch (error) {
-        console.warn('检查扩展状态失败:', error);
+        console.warn('服务端版本检查失败，改查远程 manifest', error);
     }
-
-    // 回退到手动检查
     return await checkForUpdates();
 }
 
@@ -1003,8 +1014,8 @@ async function createUI() {
                                 <span class="api-config-version">v${EXTENSION_INFO.version}</span>
                             </div>
                             <div class="api-config-actions">
-                                <button id="api-config-update" class="menu_button api-config-update-btn" title="检查并更新扩展">
-                                    <i class="fa-solid fa-download"></i>
+                                <button id="api-config-update" class="menu_button api-config-update-btn" title="只更新本插件（不用 Update all），更新完刷新页面生效">
+                                    <i class="fa-solid fa-download"></i> 更新本插件
                                 </button>
                             </div>
                         </div>
@@ -1130,20 +1141,28 @@ function bindEvents() {
         e.stopPropagation();
         e.preventDefault();
 
+        const button = $('#api-config-update');
+        const originalHtml = button.html();
+        button.html('<i class="fa-solid fa-spinner fa-spin"></i> 检查中...').prop('disabled', true);
         try {
             const updateInfo = await checkExtensionStatus();
 
             if (updateInfo.hasUpdate) {
-                const message = `发现新版本可用\n\n是否立即更新？`;
+                const message = `发现新版本${updateInfo.remoteVersion ? ' v' + updateInfo.remoteVersion : ''}（当前 v${updateInfo.currentVersion}）\n\n只更新本插件，是否立即更新？`;
 
                 if (confirm(message)) {
+                    button.html(originalHtml).prop('disabled', false);
                     await updateExtension();
+                    return;
                 }
             } else {
-                toastr.info(`当前已是最新版本 ${updateInfo.currentVersion}`, 'API配置管理器');
+                toastr.info(`当前已是最新版本 v${updateInfo.currentVersion}`, 'API配置管理器');
             }
         } catch (error) {
-            toastr.error('检查更新失败，请检查网络连接', 'API配置管理器');
+            console.error('检查更新失败:', error);
+            toastr.error(`检查更新失败: ${error.message}`, 'API配置管理器');
+        } finally {
+            button.html(originalHtml).prop('disabled', false);
         }
     });
 
