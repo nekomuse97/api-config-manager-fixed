@@ -53,3 +53,6 @@ https://github.com/nekomuse97/api-config-manager-fixed
 - 分组快照：重分组前一键快照原始分组，可存多份带时间，随时一键恢复；恢复只还原分组归属，不动配置内容/key；恢复/重分组/合并大小写前自动快照，可反悔。
 - 自动归类建议：按地址识别，官方站按站名分组（火山 Coding/Agent、OpenCode Go/Zen、硅基、NVIDIA、AMD 等），公益按 RPM 保留并规范成 3RPM 写法；预览勾选确认后执行，执行前自动快照，认不出的不动。
 - RPM 联动 PVP：配置可填 RPM 标签（也可从分组名/备注识别 3RPM），卡片显示建议重试间隔（60000/RPM 加 10% 余量）；应用配置时自动写入 PVP 可读位置——找到唯一 PVP/断流重发脚本设置键就直接写其重试延迟，同时暴露 `window.__ACM_PVP_RETRY_MS__` / `window.ACM_PVP` 和 localStorage 通用键 `acm-pvp-retry-ms` / `acm-pvp-retry`；找不到 PVP 键只写通用键，PVP 侧需读该键。
+
+## fixed.7 新增
+- 剪切板暂存四个按钮（识别 url / key、选中文字填URL、选中文字填Key、清空暂存）改横排换行布局，文字不再被窄抽屉压成竖排；窄屏自动两列。

@@ -43,7 +43,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.6',
+    version: '1.3.1-fixed.7',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -1505,7 +1505,7 @@ async function createUI() {
                         <div class="api-config-section">
                             <h4>剪切板暂存</h4>
                             <textarea id="api-config-stash" class="text_pole" rows="4" placeholder="把 DC 复制的整段粘这里，自动认 url 和 key；人工加码的在这里手动选字。内容持久保存，断网刷新不丢。"></textarea>
-                            <div class="flex-container flexGap5" style="flex-wrap:wrap;">
+                            <div class="acm-stash-actions">
                                 <button id="api-config-stash-extract" class="menu_button">识别 url / key</button>
                                 <button id="api-config-stash-sel-url" class="menu_button">选中文字填URL</button>
                                 <button id="api-config-stash-sel-key" class="menu_button">选中文字填Key</button>

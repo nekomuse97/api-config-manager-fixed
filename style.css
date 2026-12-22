@@ -505,3 +505,41 @@
 .acm-preview-box .menu_button { padding: 6px 12px; font-size: 12px; margin-top: 6px; }
 .acm-rpm-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; margin-top: 6px; padding: 4px 6px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; }
 .acm-rpm-row .menu_button { padding: 4px 10px; font-size: 12px; }
+
+/* fixed.7 剪切板暂存按钮：横排换行，文字不竖排；窄屏两列 */
+.acm-stash-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 5px;
+    width: 100%;
+}
+.acm-stash-actions .menu_button {
+    flex: 1 1 132px;
+    min-width: min(132px, 100%);
+    white-space: nowrap;
+    word-break: keep-all;
+    writing-mode: horizontal-tb;
+    padding: 6px 8px;
+    text-align: center;
+    line-height: 1.3;
+}
+@media (max-width: 640px) {
+    .acm-stash-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .acm-stash-actions .menu_button {
+        min-width: 0;
+        width: 100%;
+        justify-self: stretch;
+        font-size: 12px;
+        padding: 6px 4px;
+    }
+}
+@media (max-width: 360px) {
+    .acm-stash-actions .menu_button {
+        font-size: 11px;
+        padding: 6px 2px;
+    }
+}
