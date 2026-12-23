@@ -43,7 +43,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.7',
+    version: '1.3.1-fixed.8',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -1277,7 +1277,7 @@ function renderAutoClassifyPreview() {
             <span class="acm-preview-move">${escHtml(p.current)} → <b>${escHtml(p.target)}</b></span>
             <span class="acm-preview-reason">${escHtml(p.reason)}</span>
         </label>`).join('')}
-        <div class="flex-container flexGap5" style="flex-wrap:wrap;">
+        <div class="acm-action-row">
             <button id="api-config-autoclassify-all" class="menu_button">全选</button>
             <button id="api-config-autoclassify-none" class="menu_button">全不选</button>
             <button id="api-config-autoclassify-apply" class="menu_button">执行所选（先自动快照）</button>
@@ -1551,7 +1551,7 @@ async function createUI() {
                         </div>
                         <div class="api-config-section">
                             <h4>已保存的配置</h4>
-                            <div class="flex-container flexGap5" style="flex-wrap:wrap;">
+                            <div class="acm-action-row">
                                 <button id="api-config-snapshot" class="menu_button" title="只快照分组归属，不存key；可多份，随时一键恢复">快照当前分组</button>
                                 <button id="api-config-autoclassify" class="menu_button" title="官方站按站名、公益按RPM保留；预览勾选确认后执行，执行前自动快照">自动归类建议</button>
                                 <button id="api-config-check-all" class="menu_button">检测全部站点</button>

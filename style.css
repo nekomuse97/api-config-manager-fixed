@@ -543,3 +543,109 @@
         padding: 6px 2px;
     }
 }
+
+/* fixed.8 全插件布局审计：所有按钮横排不竖排、容器可换行（抽屉宽度与视口无关，按 flex 基准自适应） */
+/* 1. 全局按钮铁律：中文逐字断行是竖排根源 */
+.api_config_settings .menu_button,
+#api-config-manager .menu_button {
+    white-space: nowrap;
+    word-break: keep-all;
+    writing-mode: horizontal-tb;
+    flex-shrink: 0;
+    line-height: 1.3;
+    text-align: center;
+}
+/* 长模型名按钮例外：可断长串但保持横排满宽 */
+.api_config_settings .api-config-model-btns .menu_button {
+    white-space: normal;
+    word-break: break-all;
+    flex: 1 1 160px;
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+}
+/* 2. 表单控件不溢出 */
+.api_config_settings .text_pole,
+.api_config_settings select,
+.api_config_settings textarea,
+.api_config_settings input[type="text"],
+.api_config_settings input[type="password"],
+.api_config_settings input[type="number"] {
+    min-width: 0;
+    max-width: 100%;
+}
+.api_config_settings .flexFlowColumn > .text_pole,
+.api_config_settings .flexFlowColumn > select,
+.api_config_settings .flexFlowColumn > textarea { width: 100%; }
+.api_config_settings .checkbox_label { flex-wrap: wrap; white-space: normal; word-break: keep-all; }
+/* 3. 头部：标题+版本+更新按钮可换行 */
+.api-config-header { flex-wrap: wrap; gap: 6px; margin-right: 0; }
+.api-config-title { flex-wrap: wrap; min-width: 0; }
+.api-config-version { white-space: nowrap; flex-shrink: 0; }
+.api-config-header .api-config-actions { flex-wrap: wrap; }
+/* 4. 通用动作行（快照/归类/检测全部/合并、归类预览四按钮） */
+.acm-action-row { display: flex; flex-wrap: wrap; gap: 5px; width: 100%; }
+.acm-action-row .menu_button { flex: 1 1 132px; min-width: min(132px, 100%); padding: 6px 8px; }
+/* 5. 加 key 按钮：满宽横排（本次截图竖排处） */
+#api-config-add-key { width: 100%; align-self: stretch; padding: 7px 10px; }
+/* 6. key 表单行：网格排布，窄宽自动两行不挤 */
+.acm-key-row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) 84px 92px auto;
+    gap: 5px;
+    align-items: center;
+}
+.acm-key-row .acm-key-value,
+.acm-key-row .acm-key-source { min-width: 0; width: 100%; }
+.acm-key-row .acm-key-type,
+.acm-key-row .acm-key-cooldown { width: 100%; min-width: 0; }
+.acm-key-del { padding: 4px 10px; }
+@media (max-width: 640px) {
+    .acm-key-row { grid-template-columns: minmax(0, 1fr) 84px 92px auto; }
+    .acm-key-row .acm-key-value { grid-column: 1 / -1; }
+}
+/* 7. 模型行：输入框可缩、获取按钮不挤 */
+.api_config_settings .model-input-container { flex-wrap: wrap !important; }
+.api_config_settings .model-input-container #api-config-model { flex: 1 1 200px !important; min-width: 0; }
+#api-config-fetch-models { flex-shrink: 0; align-self: stretch; }
+/* 模型 pin 行 */
+.api-config-model-row-name { min-width: 0; }
+.api-config-model-pin { flex-shrink: 0; }
+/* 8. 保存/取消行：可换行，保存占满剩余 */
+.api_config_settings .button-container { flex-wrap: wrap !important; }
+#api-config-save { flex: 1 1 140px !important; min-width: min(140px, 100%) !important; }
+#api-config-cancel { max-width: none !important; }
+/* 9. 暂存识别结果行：值省略、填入按钮不挤 */
+.api-config-stash-row { flex-wrap: wrap; }
+.api-config-stash-val { flex: 1 1 160px; }
+.api-config-stash-fill { flex-shrink: 0; }
+/* 10. 分组头：组名可缩省略、计数/重分组不挤 */
+.api-config-group-header { flex-wrap: wrap; }
+.api-config-group-header > span:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-config-group-count { white-space: nowrap; flex-shrink: 0; }
+.acm-group-rename { flex-shrink: 0; }
+/* 11. 配置卡片：信息与五按钮可换行，按钮不挤信息 */
+.api-config-item { flex-wrap: wrap; gap: 8px; }
+.api-config-info { flex: 1 1 220px; min-width: 0; }
+.api-config-item > .api-config-actions { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; align-content: flex-start; }
+.api-config-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; word-break: break-all; }
+.api-config-source-tag { margin-left: 0; flex-shrink: 0; }
+.api-config-health { margin-left: 0; flex-shrink: 0; }
+.acm-active-badge { margin-left: 0; white-space: nowrap; flex-shrink: 0; }
+.api-config-model { max-width: 100%; word-break: break-all; }
+.api-config-note { word-break: break-all; }
+/* 12. 卡片 key 行：尾号/来源/类型/冷却可换行，按钮整组不竖 */
+.acm-card-key { row-gap: 4px; }
+.acm-key-tail, .acm-key-type-tag { white-space: nowrap; flex-shrink: 0; }
+.acm-key-src, .acm-cd-running, .acm-cd-expired { word-break: break-all; min-width: 0; }
+/* 13. RPM 行 */
+.acm-rpm-row > span { flex: 1 1 200px; min-width: 0; word-break: break-all; }
+/* 14. 快照行 */
+.acm-snap-name, .acm-snap-meta { word-break: break-all; min-width: 0; }
+.acm-snap-restore { margin-left: 0; }
+.acm-snap-row .menu_button { flex: 0 1 auto; }
+/* 15. 自动归类预览行：长域名/组名可断，勾选框不挤 */
+.acm-preview-row { row-gap: 2px; }
+.acm-preview-check { flex-shrink: 0; }
+.acm-preview-name, .acm-preview-host, .acm-preview-move, .acm-preview-reason { min-width: 0; word-break: break-all; }
+.acm-preview-box .acm-action-row { margin-top: 6px; }
