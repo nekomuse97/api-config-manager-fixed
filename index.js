@@ -45,7 +45,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.9',
+    version: '1.3.1-fixed.10',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -960,7 +960,7 @@ function compareVersions(version1, version2) {
 }
 
 // 自更新：只更新本扩展（服务端 git pull 本目录），不走 Update all
-async function updateExtension() {
+async function updateExtension(targetVersion) {
     const button = $('#api-config-update');
     const originalHtml = button.html();
     button.html('<i class="fa-solid fa-spinner fa-spin"></i> 更新中...').prop('disabled', true);
@@ -979,9 +979,20 @@ async function updateExtension() {
         }
 
         const result = await response.json();
-        if (result.isUpToDate) {
+        // fixed.10：服务端 git 说已最新、但远程 manifest 版本更高 = 扩展目录 git 与远程脱节，
+        // 不能报已是最新，明示重装路径（卸载时不清数据，配置保留）。
+        let remoteVersion = targetVersion || null;
+        if (!remoteVersion) {
+            try { remoteVersion = (await checkForUpdates()).remoteVersion; } catch (e) { /* 查不到不阻塞 */ }
+        }
+        if (result.isUpToDate && remoteVersion && compareVersions(remoteVersion, EXTENSION_INFO.version) > 0) {
+            const msg = `远程已有 v${remoteVersion}（当前 v${EXTENSION_INFO.version}），但服务端 git 判定已最新、拉不到新版（扩展目录与远程脱节）。\n\n重装路径：扩展页卸载本插件（不要清数据，配置会保留）→ 安装扩展填 ${EXTENSION_INFO.repository} → 刷新页面。`;
+            toastr.warning(`远程 v${remoteVersion} 拉不到，需重装本插件（不清数据）`, 'API配置管理器', { timeOut: 15000 });
+            alert(msg);
+        } else if (result.isUpToDate) {
             toastr.info(`已是最新版本 v${EXTENSION_INFO.version}`, 'API配置管理器');
         } else {
+            if (remoteVersion) { try { localStorage.setItem('acm-pending-update-version', remoteVersion); } catch (e) {} }
             toastr.success(`已更新到 ${result.shortCommitHash || '新版'}，刷新页面生效`, 'API配置管理器');
             if (confirm('本插件已更新完成，是否立即刷新页面生效？')) {
                 location.reload();
@@ -995,29 +1006,39 @@ async function updateExtension() {
     }
 }
 
-// 检查扩展版本状态：先问服务端 git 是否落后，再比远程 manifest 版本号
+// 检查扩展版本状态（fixed.10 双查）：远程 manifest 版本号优先，服务端 git 状态只作补充。
+// 云酒馆扩展目录 git 与远程脱节时 isUpToDate=true 会误判已最新，绝不许它短路 manifest 检查。
 async function checkExtensionStatus() {
     const { folderName, isGlobal } = await resolveSelfExtension();
+    let gitResult = null, manifestInfo = null, manifestError = null;
     try {
         const response = await fetch('/api/extensions/version', {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({ extensionName: folderName, global: isGlobal }),
         });
-        if (response.ok) {
-            const result = await response.json();
-            if (typeof result.isUpToDate === 'boolean' && !result.isUpToDate) {
-                return { hasUpdate: true, currentVersion: EXTENSION_INFO.version, remoteUrl: result.remoteUrl };
-            }
-            if (result.isUpToDate) {
-                // git 已最新就不用再查 manifest
-                return { hasUpdate: false, currentVersion: EXTENSION_INFO.version, remoteUrl: result.remoteUrl };
-            }
-        }
+        if (response.ok) gitResult = await response.json();
     } catch (error) {
-        console.warn('服务端版本检查失败，改查远程 manifest', error);
+        console.warn('服务端 git 版本检查失败，继续查远程 manifest', error);
     }
-    return await checkForUpdates();
+    try {
+        manifestInfo = await checkForUpdates();
+    } catch (error) {
+        manifestError = error;
+        console.warn('远程 manifest 版本检查失败', error);
+    }
+    const currentVersion = EXTENSION_INFO.version;
+    const remoteVersion = manifestInfo?.remoteVersion || null;
+    // 远程版本号更高必报有更新，哪怕 git 说已最新
+    if (remoteVersion && compareVersions(remoteVersion, currentVersion) > 0) {
+        return { hasUpdate: true, currentVersion, remoteVersion, gitUpToDate: gitResult?.isUpToDate === true, remoteUrl: gitResult?.remoteUrl };
+    }
+    if (gitResult && typeof gitResult.isUpToDate === 'boolean' && !gitResult.isUpToDate) {
+        return { hasUpdate: true, currentVersion, remoteVersion, remoteUrl: gitResult.remoteUrl };
+    }
+    if (!manifestInfo && !gitResult) throw manifestError || new Error('检查更新失败');
+    // manifest 没查到时不能断言已是最新，标 unverified 让界面明说
+    return { hasUpdate: false, currentVersion, remoteVersion, unverified: !manifestInfo, remoteUrl: gitResult?.remoteUrl };
 }
 
 // 检查并提示更新
@@ -1029,7 +1050,7 @@ async function checkAndPromptUpdate() {
             const message = `发现新版本可用\n\n是否立即更新？`;
 
             if (confirm(message)) {
-                await updateExtension();
+                await updateExtension(updateInfo.remoteVersion);
             } else {
                 // 显示更新按钮高亮提示
                 $('#api-config-update').addClass('update-available');
@@ -2119,13 +2140,15 @@ function bindEvents() {
             const updateInfo = await checkExtensionStatus();
 
             if (updateInfo.hasUpdate) {
-                const message = `发现新版本${updateInfo.remoteVersion ? ' v' + updateInfo.remoteVersion : ''}（当前 v${updateInfo.currentVersion}）\n\n只更新本插件，是否立即更新？`;
+                const message = `发现新版本${updateInfo.remoteVersion ? ' v' + updateInfo.remoteVersion : ''}（当前 v${updateInfo.currentVersion}）${updateInfo.gitUpToDate ? '\n（服务端 git 判定已最新，若拉不到会提示重装路径）' : ''}\n\n只更新本插件，是否立即更新？`;
 
                 if (confirm(message)) {
                     button.html(originalHtml).prop('disabled', false);
-                    await updateExtension();
+                    await updateExtension(updateInfo.remoteVersion);
                     return;
                 }
+            } else if (updateInfo.unverified) {
+                toastr.warning(`远程版本号没查到（网络问题），不能确认是否最新（当前 v${updateInfo.currentVersion}），稍后再点一次`, 'API配置管理器', { timeOut: 10000 });
             } else {
                 toastr.info(`当前已是最新版本 v${updateInfo.currentVersion}`, 'API配置管理器');
             }
@@ -2427,6 +2450,16 @@ async function initExtension() {
     setInterval(() => { if ($('#api-config-list').is(':visible')) renderConfigList(); }, 60000); // 面板关闭不渲染，冷却倒计时仅打开时刷新
 
     // 不再启动时自动查更新（拖慢加载且弹窗打扰），手动点更新按钮查
+    // fixed.10：上次更新后刷新仍是旧版，明确提示重装路径，不让 sir 猜
+    try {
+        const pending = localStorage.getItem('acm-pending-update-version');
+        if (pending) {
+            localStorage.removeItem('acm-pending-update-version');
+            if (compareVersions(pending, EXTENSION_INFO.version) > 0) {
+                toastr.warning(`更新后仍是 v${EXTENSION_INFO.version}（目标 v${pending}），扩展目录与远程脱节。请卸载本插件（不清数据）后用 ${EXTENSION_INFO.repository} 重装。`, 'API配置管理器', { timeOut: 20000 });
+            }
+        }
+    } catch (e) { /* localStorage 不可用不阻塞 */ }
 }
 
 // SillyTavern扩展初始化
