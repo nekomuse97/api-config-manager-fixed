@@ -4,9 +4,11 @@ import { SECRET_KEYS, writeSecret, findSecret, readSecretState, secret_state } f
 
 // Import rotateSecret if available (added in newer SillyTavern versions)
 let rotateSecret = null;
+let deleteSecretFn = null;
 try {
     const secretsModule = await import('../../../../../scripts/secrets.js');
     rotateSecret = secretsModule.rotateSecret || null;
+    deleteSecretFn = secretsModule.deleteSecret || null;
 } catch (e) {
     console.log('rotateSecret not available in this SillyTavern version');
 }
@@ -43,7 +45,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.8',
+    version: '1.3.1-fixed.9',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -174,21 +176,113 @@ function startCooldown(entry, hours) {
     entry.cooldownStartAt = Date.now();
 }
 
-// 获取模型后暂存的全量列表（不进配置，只有 pin 的进）
+// 获取模型后暂存的全量列表（不进配置，只有收藏的进）
+// 按当前 URL 隔离：清单只属于拉取它的那个站点/配置，换 URL/编辑别站自动清，换站不串模型清单；同 URL 多 key 视为同站
 let fetchedModels = [];
+let fetchedModelsForUrl = '';
+function normalizeStationUrl(u) { return String(u || '').trim().replace(/\/+$/, '').toLowerCase(); }
+function clearFetchedModels() {
+    fetchedModels = [];
+    fetchedModelsForUrl = '';
+    $('#api-config-model-picker').hide();
+    $('#api-config-model-list').empty();
+    $('#api-config-model-search').val('');
+}
+
+// fixed.9 模型列表自动分组（不是收藏/Pin）：按模型名标识分段插分隔条，滑长列表好定位。
+// 标识大小写不敏感、防误伤边界：3.6/3.8 前后不能是数字（13.6、3.65 不算），
+// 4he/4hy/4a/4c 前不能是字母数字、后不能是字母数字（x4abc、4abc 不算）；4-he/4_hy、4helium/4hydrogen 也认。
+const MODEL_GROUPS = [
+    { label: '3.6', re: /(^|[^0-9])3[.\-_]6(?![0-9])/i },
+    { label: '3.8', re: /(^|[^0-9])3[.\-_]8(?![0-9])/i },
+    { label: '4he', re: /(^|[^a-z0-9])4[-_]?he(?:lium)?(?![a-z0-9])/i },
+    { label: '4hy', re: /(^|[^a-z0-9])4[-_]?hy(?:drogen)?(?![a-z0-9])/i },
+    { label: '4a', re: /(^|[^a-z0-9])4a(?![a-z0-9])/i },
+    { label: '4c', re: /(^|[^a-z0-9])4c(?![a-z0-9])/i },
+];
+function modelGroupLabel(model) {
+    const hit = MODEL_GROUPS.find(g => g.re.test(String(model || '')));
+    return hit ? hit.label : '其他';
+}
+// 模型家族（大小写不敏感，词界/分隔符防误伤；DS 只认独立 ds 段）
+const MODEL_FAMILIES = [
+    { label: 'Gemini', re: /(^|[^a-z])gemini(?![a-z])/i },
+    { label: 'GPT', re: /(^|[^a-z])(chatgpt|gpt)(?![a-z])/i },
+    { label: 'Claude', re: /(^|[^a-z])claude(?![a-z])/i },
+    { label: 'DS', re: /deepseek|(^|[-_/])ds(?=[-_/0-9]|$)/i },
+    { label: 'Kimi', re: /(^|[^a-z])(kimi|moonshot)(?![a-z])/i },
+    { label: 'GLM', re: /(^|[^a-z])glm(?![a-z])/i },
+    { label: 'Qwen', re: /(^|[^a-z])qwen(?![a-z])/i },
+    { label: 'Grok', re: /(^|[^a-z])grok(?![a-z])/i },
+    { label: 'Llama', re: /(^|[^a-z])llama(?![a-z])/i },
+    { label: 'Mistral', re: /(^|[^a-z])(mistral|mixtral)(?![a-z])/i },
+    { label: 'MiniMax', re: /(^|[^a-z])minimax(?![a-z])/i },
+    { label: 'Step', re: /(^|[^a-z])step(?=[-_/0-9]|$)/i },
+    { label: 'ERNIE', re: /(^|[^a-z])ernie(?![a-z])/i },
+    { label: 'Hunyuan', re: /(^|[^a-z])hunyuan(?![a-z])/i },
+    { label: 'Doubao', re: /(^|[^a-z])doubao(?![a-z])/i },
+    { label: 'Gemma', re: /(^|[^a-z])gemma(?![a-z])/i },
+    { label: 'Phi', re: /(^|[^a-z])phi(?=[-_/0-9]|$)/i },
+    { label: 'Yi', re: /(^|[-_/])yi(?=[-_/0-9]|$)/i },
+    { label: 'Baichuan', re: /(^|[^a-z])baichuan(?![a-z])/i },
+    { label: 'InternLM', re: /(^|[^a-z])internlm(?![a-z])/i },
+    { label: 'Command', re: /(^|[^a-z])(command|cohere)(?![a-z])/i },
+    { label: '其他', re: null },
+];
+function modelFamilyLabel(model) {
+    const hit = MODEL_FAMILIES.find(f => f.re && f.re.test(String(model || '')));
+    return hit ? hit.label : '其他';
+}
+// 前缀兜底：已知家族认不到时，xxx/model 取前缀段、[TAG]model 取标签当家族名（如 [NV]xxx、foo/bar）；都没有归「其他」
+function modelPrefixLabel(model) {
+    const m = String(model || '').trim();
+    const bracket = m.match(/^\[([^\]]{1,24})\]/);
+    if (bracket) return bracket[1].trim();
+    const slash = m.indexOf('/');
+    if (slash > 0 && slash <= 24) return m.slice(0, slash).replace(/^\[|\]$/g, '').trim();
+    return '';
+}
 
 function renderModelPicker() {
     const kw = ($('#api-config-model-search').val() || '').trim().toLowerCase();
     const pinned = parseModels($('#api-config-model').val());
-    // 已 pin（收藏模型）默认排最先，未 pin 在后
-    const list = fetchedModels.filter(m => !kw || m.toLowerCase().includes(kw))
-        .sort((a, b) => (pinned.includes(b) ? 1 : 0) - (pinned.includes(a) ? 1 : 0));
+    const list = fetchedModels.filter(m => !kw || m.toLowerCase().includes(kw));
     const box = $('#api-config-model-list');
     if (!list.length) { box.html('<small>没有匹配的模型</small>'); return; }
-    box.html(list.map(m => {
+    const rowHtml = m => {
         const isPinned = pinned.includes(m);
-        return `<div class="api-config-model-row"><span class="api-config-model-row-name">${escHtml(m)}</span><button class="menu_button api-config-model-pin${isPinned ? ' pinned' : ''}" data-model="${escHtml(m)}">${isPinned ? '★ 已Pin' : '☆ Pin'}</button></div>`;
-    }).join(''));
+        // 模型名右边 ☆/★ 收藏切换：★=收藏（进配置卡片，可在卡片一键切换应用，只换模型不换URL/key）
+        return `<div class="api-config-model-row"><span class="api-config-model-row-name">${escHtml(m)}</span><button class="menu_button api-config-model-pin${isPinned ? ' pinned' : ''}" data-model="${escHtml(m)}" title="${isPinned ? '取消收藏' : '收藏到本配置，卡片上可一键切换'}">${isPinned ? '★ 已收藏' : '☆ 收藏'}</button></div>`;
+    };
+    // 分段：★已收藏最前（只出现一次）；其余按家族分段，Gemini 家族内再按标识分子组；
+    // 识别不到家族归「其他」放最后。搜索过滤后无结果的段/子组不渲染分隔条。
+    const sep = (label, n, sub) => `<div class="acm-model-sep${sub ? ' acm-model-subsep' : ''}">--- ${escHtml(label)} ---<span class="acm-model-sep-count">${n}</span></div>`;
+    let html = '';
+    const pinnedList = list.filter(m => pinned.includes(m));
+    if (pinnedList.length) html += sep('★ 已收藏', pinnedList.length) + pinnedList.map(rowHtml).join('');
+    const rest = list.filter(m => !pinned.includes(m));
+    for (const fam of MODEL_FAMILIES.filter(f => f.label !== '其他')) {
+        const items = rest.filter(m => modelFamilyLabel(m) === fam.label);
+        if (!items.length) continue;
+        html += sep(fam.label, items.length);
+        if (fam.label === 'Gemini') {
+            for (const g of [...MODEL_GROUPS.map(x => x.label), '其他']) {
+                const sub = items.filter(m => modelGroupLabel(m) === g);
+                if (sub.length) html += sep(`Gemini · ${g}`, sub.length, true) + sub.map(rowHtml).join('');
+            }
+        } else {
+            html += items.map(rowHtml).join('');
+        }
+    }
+    const unknown = rest.filter(m => modelFamilyLabel(m) === '其他');
+    const prefixLabels = [...new Set(unknown.map(modelPrefixLabel).filter(Boolean))];
+    for (const label of prefixLabels) {
+        const items = unknown.filter(m => modelPrefixLabel(m) === label);
+        if (items.length) html += sep(label, items.length) + items.map(rowHtml).join('');
+    }
+    const others = unknown.filter(m => !modelPrefixLabel(m));
+    if (others.length) html += sep('其他', others.length) + others.map(rowHtml).join('');
+    box.html(html);
 }
 
 // 编辑状态
@@ -596,10 +690,11 @@ async function fetchAvailableModels() {
             // 按模型ID排序，渲染可搜索 + pin 的列表（只 pin 的进配置、显示在卡片）
             const models = data.data.sort((a, b) => a.id.localeCompare(b.id));
             fetchedModels = models.map(m => m.id);
+            fetchedModelsForUrl = normalizeStationUrl(source === CHAT_COMPLETION_SOURCES.CUSTOM ? customUrl : (reverseProxy || 'makersuite'));
             $('#api-config-model-search').val('');
             renderModelPicker();
             $('#api-config-model-picker').show();
-            toastr.success(`已获取到 ${models.length} 个可用模型，搜索过滤后点 Pin 收藏到本配置`, 'API配置管理器');
+            toastr.success(`已获取到 ${models.length} 个可用模型，已按家族分段，点 ☆ 收藏到本配置`, 'API配置管理器');
         } else {
             throw new Error('API返回的数据格式不正确');
         }
@@ -791,8 +886,6 @@ async function saveNewConfig() {
     renderKeyRows([]);
     refreshGroupOptions();
     renderConfigList();
-    // 冷却倒计时每分钟刷新显示
-    setInterval(() => { if ($('#api-config-list').length) renderConfigList(); }, 60000);
     if (applyAfterSave) {
         await applyConfig(config);
     }
@@ -964,9 +1057,18 @@ function deleteConfig(index) {
 function refreshGroupOptions() {
     const dl = $('#api-config-group-list');
     if (!dl.length) return;
-    const existing = [...new Set(extension_settings[MODULE_NAME].configs.map(c => c.group).filter(Boolean))];
+    const counts = {};
+    for (const c of extension_settings[MODULE_NAME].configs) {
+        if (c.group) counts[c.group] = (counts[c.group] || 0) + 1;
+    }
+    const existing = Object.keys(counts);
     const all = [...new Set([...existing, ...GROUP_TEMPLATES])];
     dl.html(all.map(g => `<option value="${escHtml(g)}"></option>`).join(''));
+    // 页面2分组 chips：已有组带条数，模板组标「模板」；点选填回表单并跳页面1
+    $('#acm-group-chips').html(all.map(g =>
+        `<button type="button" class="menu_button acm-group-chip" data-group="${escHtml(g)}">${escHtml(g)}<span class="acm-chip-count">${counts[g] ? counts[g] + '条' : '模板'}</span></button>`
+    ).join(''));
+    syncCurrentGroupLabel();
 }
 
 // 站点检测：直连 /models，不写 secrets
@@ -1059,7 +1161,15 @@ function renderStashExtract() {
     }
     let html = '';
     urls.forEach(u => { html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(u)}</span><button class="menu_button api-config-stash-fill" data-target="#api-config-url" data-val="${escHtml(u)}">填URL</button></div>`; });
-    keys.forEach(k => { html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(k)}</span><button class="menu_button api-config-stash-fill" data-target="key" data-val="${escHtml(k)}">填Key</button></div>`; });
+    const configs = extension_settings[MODULE_NAME].configs || [];
+    const ordered = configs.map((c, i) => ({ c, i })).sort((a, b) => (b.c.favorite ? 1 : 0) - (a.c.favorite ? 1 : 0));
+    const channelOptions = ordered.map(({ c, i }) => `<option value="${i}">${c.favorite ? '★ ' : ''}${escHtml(c.name)}</option>`).join('');
+    keys.forEach(k => {
+        html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(k)}</span><button class="menu_button api-config-stash-fill" data-target="key" data-val="${escHtml(k)}">填Key</button></div>`;
+        if (ordered.length) {
+            html += `<div class="api-config-stash-row acm-stash-channel-row"><span class="api-config-stash-val">识别 key 直接填入渠道（收藏优先，顶掉旧key并应用）：</span><select class="text_pole acm-stash-channel">${channelOptions}</select><button class="menu_button acm-stash-key-to-channel" data-val="${escHtml(k)}">填入该渠道</button></div>`;
+        }
+    });
     box.html(html);
 }
 
@@ -1076,7 +1186,7 @@ function buildConfigItem(config, index) {
         return `<div class="acm-card-key${cd?.expired ? ' expired' : ''}${isActive && config.activeKeyIndex === ki ? ' active-key' : ''}">
             <span class="acm-key-tail">${escHtml(keyTail(k.value))}</span>
             ${k.source ? `<span class="acm-key-src">${escHtml(k.source)}</span>` : ''}
-            <span class="acm-key-type-tag">${escHtml(k.type || '自有')}</span>${cdHtml}
+            <span class="acm-key-type-tag">${escHtml(k.type || '自有')}</span>${k.dead ? '<span class="acm-key-dead">已失效</span>' : ''}${cdHtml}
             <button class="menu_button acm-apply-key" data-index="${index}" data-key-index="${ki}">用此key</button>
             <button class="menu_button acm-mark-cooldown" data-index="${index}" data-key-index="${ki}">撞墙冷却</button>
             ${k.cooldownStartAt ? `<button class="menu_button acm-clear-cooldown" data-index="${index}" data-key-index="${ki}">清冷却</button>` : ''}
@@ -1084,8 +1194,9 @@ function buildConfigItem(config, index) {
     }).join('')}</div>` : '';
     const sourceLabel = getSourceLabel(config.source);
     const models = getConfigModels(config);
-    const modelButtons = models.length > 1
-        ? `<div class="api-config-model-btns">${models.map((m, i) => `<button class="menu_button api-config-apply-model" data-index="${index}" data-model="${escHtml(m)}" title="用此模型应用（url+key 不变）">模型${i + 1} · ${escHtml(m)}</button>`).join('')}</div>`
+    // 收藏模型一键切换：点哪个换哪个，只换模型不换 URL/key/站（applyConfig 同配置重应用）
+    const modelButtons = models.length
+        ? `<div class="api-config-model-btns">${models.map(m => `<button class="menu_button api-config-apply-model${isActive && config.model === m ? ' acm-model-current' : ''}" data-index="${index}" data-model="${escHtml(m)}" title="切换到此收藏模型（只换模型，url+key 不变）">${isActive && config.model === m ? '★ 生效中 · ' : '☆ '}${escHtml(m)}</button>`).join('')}</div>`
         : '';
     return $(`
         <div class="api-config-item${isActive ? ' acm-active' : ''}">
@@ -1113,6 +1224,7 @@ function buildConfigItem(config, index) {
                 <button class="menu_button api-config-fav" data-index="${index}" title="收藏/取消收藏">${config.favorite ? '★' : '☆'}</button>
                 <button class="menu_button api-config-check" data-index="${index}">检测</button>
                 <button class="menu_button api-config-apply" data-index="${index}">应用</button>
+                <button class="menu_button acm-replace-key" data-index="${index}" title="同站填新 key 直达，旧key直接顶掉">填新key</button>
                 <button class="menu_button api-config-edit" data-index="${index}">编辑</button>
                 <button class="menu_button api-config-delete" data-index="${index}">删除</button>
             </div>
@@ -1361,7 +1473,258 @@ function writePvpRetryMs(ms, rpm, configName) {
 }
 
 // 渲染配置列表
+
+
+// ===== key 快照：换key/去重/批量删除前自动存（本地浏览器，含配置内key明文，敏感别外发）=====
+const KEY_SNAPSHOT_STORE = 'acm-key-snapshots';
+function loadKeySnapshots() {
+    try { return JSON.parse(localStorage.getItem(KEY_SNAPSHOT_STORE) || '[]'); } catch (e) { return []; }
+}
+async function createKeySnapshot(op) {
+    try { await readSecretState(); } catch (e) {}
+    const snap = {
+        id: `ksnap-${Date.now()}`,
+        at: Date.now(),
+        op,
+        configs: JSON.parse(JSON.stringify(extension_settings[MODULE_NAME].configs || [])),
+        // 酒馆 secrets 明文默认不暴露，这里存名称/掩码清单；allowKeysExposure 开时才是明文可原样恢复
+        secrets: JSON.parse(JSON.stringify(secret_state || {})),
+    };
+    const list = loadKeySnapshots();
+    list.unshift(snap);
+    try { localStorage.setItem(KEY_SNAPSHOT_STORE, JSON.stringify(list.slice(0, 10))); } catch (e) { console.warn('key快照保存失败', e); }
+    renderKeySnapshots();
+    return snap;
+}
+function renderKeySnapshots() {
+    const box = $('#acm-key-snapshots');
+    if (!box.length) return;
+    const list = loadKeySnapshots();
+    if (!list.length) { box.html('<small class="acm-snap-empty">还没有 key 快照。换key/去重/删除前会自动生成整页备份。</small>'); return; }
+    const byDate = {};
+    for (const snap of list) {
+        const d = new Date(snap.at);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        (byDate[key] ||= []).push(snap);
+    }
+    box.html(Object.entries(byDate).map(([date, snaps]) => `
+        <div class="acm-dup-head"><b>--- ${escHtml(date)} ---</b></div>
+        ${snaps.map(snap => `
+        <div class="acm-snap-row">
+            <span class="acm-snap-name">${escHtml(snap.op)}</span>
+            <span class="acm-snap-meta">${fmtTime(snap.at)} · 配置 ${(snap.configs || []).length} 条</span>
+            <button class="menu_button acm-key-snap-export" data-id="${escHtml(snap.id)}">设密码导出</button>
+            <button class="menu_button acm-key-snap-restore" data-id="${escHtml(snap.id)}">恢复</button>
+        </div>`).join('')}`).join(''));
+}
+// 导出加密：WebCrypto PBKDF2(SHA-256,15万轮)+AES-GCM，纯前端，密码不保存不上传
+const b64encode = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64decode = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+async function deriveBackupKey(password, salt) {
+    const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+        material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encryptBackup(snap, password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveBackupKey(password, salt);
+    const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(snap)));
+    return { acmEncryptedBackup: 1, kdf: 'PBKDF2-SHA256-150000', cipher: 'AES-GCM-256', salt: b64encode(salt), iv: b64encode(iv), data: b64encode(cipher) };
+}
+async function decryptBackup(payload, password) {
+    const key = await deriveBackupKey(password, b64decode(payload.salt));
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64decode(payload.iv) }, key, b64decode(payload.data));
+    return JSON.parse(new TextDecoder().decode(plain));
+}
+async function exportKeySnapshot(id) {
+    const snap = loadKeySnapshots().find(x => x.id === id);
+    if (!snap) return;
+    const password = prompt('给备份文件设密码（导出加密，云酒馆防泄露；密码不保存不上传，忘了打不开）：', '');
+    if (!password) { toastr.warning('没设密码，已取消导出（明文不导出）', 'API配置管理器'); return; }
+    const again = prompt('再输一次密码确认：', '');
+    if (again !== password) { toastr.error('两次密码不一致，已取消导出', 'API配置管理器'); return; }
+    const payload = await encryptBackup(snap, password);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `acm-key-backup-encrypted-${new Date(snap.at).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toastr.success('已导出加密备份，恢复时输密码解密', 'API配置管理器');
+}
+async function importEncryptedBackup(file) {
+    let payload;
+    try { payload = JSON.parse(await file.text()); } catch (e) { toastr.error('备份文件不是有效 JSON', 'API配置管理器'); return; }
+    if (!payload?.acmEncryptedBackup) { toastr.error('不是本插件的加密备份文件', 'API配置管理器'); return; }
+    const password = prompt('输备份密码解密恢复：', '');
+    if (!password) return;
+    let snap;
+    try { snap = await decryptBackup(payload, password); }
+    catch (e) { toastr.error('密码不对或文件损坏，解不开', 'API配置管理器'); return; }
+    // 解密成功走同一恢复路径：先存入本地快照列表再恢复（恢复前自动快照当前）
+    const list = loadKeySnapshots();
+    list.unshift(snap);
+    try { localStorage.setItem(KEY_SNAPSHOT_STORE, JSON.stringify(list.slice(0, 10))); } catch (e) {}
+    renderKeySnapshots();
+    await restoreKeySnapshot(snap.id);
+}
+async function restoreKeySnapshot(id) {
+    const snap = loadKeySnapshots().find(x => x.id === id);
+    if (!snap) return;
+    if (!confirm(`恢复 key 快照「${snap.op}」（${fmtTime(snap.at)}）？\n配置列表将回到快照时 ${(snap.configs || []).length} 条（恢复前会自动再快照当前状态）。`)) return;
+    await createKeySnapshot('恢复前自动快照');
+    extension_settings[MODULE_NAME].configs = JSON.parse(JSON.stringify(snap.configs || []));
+    saveSettingsDebounced();
+    // secrets：快照里有明文且现已不存在的条目补写回（掩码条目酒馆不暴露明文，无法原样补，只恢复配置内key）
+    let restoredSecrets = 0;
+    try {
+        await readSecretState();
+        for (const [secretKey, entries] of Object.entries(snap.secrets || {})) {
+            if (!Array.isArray(entries)) continue;
+            const nowIds = new Set((secret_state[secretKey] || []).map(e => e.id));
+            for (const e of entries) {
+                const v = String(e.value || '');
+                if (!nowIds.has(e.id) && v && !v.includes('•') && !v.includes('*')) {
+                    await writeSecret(secretKey, v, e.label);
+                    restoredSecrets++;
+                }
+            }
+        }
+    } catch (e) { console.warn('恢复secrets失败', e); }
+    refreshGroupOptions();
+    renderConfigList();
+    toastr.success(`已恢复快照：配置 ${(snap.configs || []).length} 条${restoredSecrets ? `，补回 secrets ${restoredSecrets} 条` : ''}`, 'API配置管理器');
+}
+
+// ===== 重复 key 检测：扫酒馆 secrets 条目，只显示名称/尾号掩码，不露明文 =====
+// 值比对用酒馆给的掩码（尾号可见）：同名同掩码判完全重复；同尾号不同完整值理论上可能误判，删前确认里会提醒
+let dupScanEntries = [];
+async function scanDuplicateKeys() {
+    await readSecretState();
+    dupScanEntries = [];
+    for (const [secretKey, entries] of Object.entries(secret_state || {})) {
+        if (!Array.isArray(entries)) continue;
+        for (const e of entries) {
+            dupScanEntries.push({ secretKey, id: e.id, label: e.label || '(无名)', masked: String(e.value || ''), active: !!e.active });
+        }
+    }
+    const byLabel = {}, byMasked = {}, byBoth = {};
+    for (const e of dupScanEntries) {
+        (byLabel[e.label] ||= []).push(e);
+        if (e.masked) (byMasked[e.masked] ||= []).push(e);
+        (byBoth[e.label + '\u0000' + e.masked] ||= []).push(e);
+    }
+    const exact = Object.values(byBoth).filter(g => g.length > 1);
+    const sameNameDiff = Object.values(byLabel).filter(g => new Set(g.map(x => x.masked)).size > 1);
+    const sameValueDiff = Object.values(byMasked).filter(g => new Set(g.map(x => x.label)).size > 1);
+    return { total: dupScanEntries.length, exact, sameNameDiff, sameValueDiff };
+}
+function dupEntryRow(e, preselect) {
+    return `<label class="acm-dup-row"><input type="checkbox" class="acm-dup-check" data-secret-key="${escHtml(e.secretKey)}" data-id="${escHtml(e.id)}"${preselect ? ' checked' : ''}>
+        <span class="acm-dup-label">${escHtml(e.label)}</span>
+        <span class="acm-dup-tail">尾号 ${escHtml(e.masked.slice(-4) || '无')}</span>
+        <span class="acm-dup-src">${escHtml(e.secretKey.replace('api_key_', ''))}</span>
+        ${e.active ? '<span class="acm-fav-on">当前生效</span>' : ''}</label>`;
+}
+async function renderDuplicateKeys() {
+    const box = $('#acm-dup-result');
+    box.html('<small>扫描中…</small>');
+    const { total, exact, sameNameDiff, sameValueDiff } = await scanDuplicateKeys();
+    const exactExtras = new Set();
+    exact.forEach(g => {
+        const keep = g.find(e => e.active) || g[0];
+        g.forEach(e => { if (e !== keep) exactExtras.add(e.secretKey + '\u0000' + e.id); });
+    });
+    const section = (key, title, groups, preselectExtras) => {
+        if (!groups.length) return '';
+        const rows = groups.map(g => g.map(e => dupEntryRow(e, preselectExtras && exactExtras.has(e.secretKey + '\u0000' + e.id))).join('')).join('');
+        const n = groups.reduce((a, g) => a + g.length, 0);
+        return `<div class="acm-dup-section" data-dup-section="${key}">
+            <div class="acm-dup-head"><b>${title}（${groups.length} 组 / ${n} 条）</b>
+            <button class="menu_button acm-dup-select-all" data-section="${key}">全选本类</button>
+            <button class="menu_button acm-dup-select-none" data-section="${key}">全不选</button></div>
+            ${rows}</div>`;
+    };
+    box.html(`
+        <div class="acm-preview-box">
+            <div class="acm-preview-title">重复key检测：共 ${total} 条（只看名称/尾号，不露明文）</div>
+            ${section('exact', '同名同值（完全重复，可安全去重）', exact, true)}
+            ${section('sameName', '同名不同值（鸡蛋可能各有额度，默认不预选，自己定）', sameNameDiff, false)}
+            ${section('sameValue', '同值不同名', sameValueDiff, false)}
+            ${(!exact.length && !sameNameDiff.length && !sameValueDiff.length) ? '<small>没有重复条目。</small>' : ''}
+            <div class="acm-action-row">
+                <button class="menu_button" id="acm-dup-dedupe-exact">一键去重完全重复（保留一条）</button>
+                <button class="menu_button" id="acm-dup-delete-checked">批量删除勾选</button>
+            </div>
+            <small>删除前自动快照可恢复；值按掩码尾号比对，同尾号不同完整值极少数可能误判，确认后再删。</small>
+        </div>`);
+}
+async function deleteSecretEntries(list, op) {
+    if (!list.length) { toastr.warning('没勾选要删的条目', 'API配置管理器'); return; }
+    if (!deleteSecretFn) { toastr.error('当前酒馆版本没有 deleteSecret 接口，无法删除', 'API配置管理器'); return; }
+    if (!confirm(`${op}：删除 ${list.length} 条 key 条目？\n删前自动快照，可在下方 key 快照恢复。`)) return;
+    await createKeySnapshot(op + '前自动快照');
+    for (const { secretKey, id } of list) await deleteSecretFn(secretKey, id);
+    toastr.success(`已删除 ${list.length} 条 key 条目`, 'API配置管理器');
+    await renderDuplicateKeys();
+}
+
+// fixed.9 收藏渠道快速切换条（顶部）：收藏配置横排，点一下应用 URL+key+当前模型；原收藏置顶区保留在列表里
+function renderFavBar() {
+    const bar = $('#acm-fav-bar');
+    if (!bar.length) return;
+    const configs = extension_settings[MODULE_NAME].configs || [];
+    const active = extension_settings[MODULE_NAME].activeConfig;
+    const favs = configs.map((config, index) => ({ config, index })).filter(x => x.config.favorite);
+    if (!favs.length) {
+        bar.html('<small class="acm-fav-empty">还没有收藏渠道。在下方配置卡片点 ☆ 收藏，卡站/Naoya/PG 就会出现在这里一键切换。</small>');
+        return;
+    }
+    bar.html(favs.map(({ config, index }) => {
+        const isActive = active && active.name === config.name;
+        const model = config.model || getConfigModels(config)[0] || '未设模型';
+        return `<span class="acm-fav-chip${isActive ? ' active' : ''}">
+            <button type="button" class="menu_button acm-fav-quick" data-index="${index}" title="一键切换到 ${escHtml(config.name)}（URL+key+当前模型）">★ ${escHtml(config.name)}<span class="acm-fav-model">${escHtml(model)}</span>${isActive ? '<span class="acm-fav-on">生效中</span>' : ''}</button>
+            <button type="button" class="menu_button acm-replace-key" data-index="${index}" title="同站填新 key 直达（保留URL/分组/收藏模型，旧key直接顶掉）">填新key</button>
+        </span>`;
+    }).join(''));
+}
+
+// 同站快速换 key（直达，不进编辑页不手动保存）：新 key 直接顶掉当前 key 一条，条数不变、旧 key 不留列表；
+// 多 key 配置只替换当前生效那条（主动加的多条保留其余）；URL/分组/收藏模型/余额绑定（站名）不动，保存后直接应用
+async function replaceConfigKeyDirect(index, newKey) {
+    const config = extension_settings[MODULE_NAME].configs[index];
+    if (!config || !newKey) return false;
+    await createKeySnapshot(`换key「${config.name}」前自动快照`);
+    const keys = getConfigKeys(config).map(k => ({ ...k }));
+    const idx = keys[config.activeKeyIndex] ? config.activeKeyIndex : 0;
+    if (keys[idx]?.value === newKey) { toastr.warning('这个 key 已经是该渠道当前 key', 'API配置管理器'); return false; }
+    const entry = { value: newKey, type: keys[idx]?.type || '自有', source: `换key ${fmtTime(Date.now())}` };
+    if (keys.length) keys[idx] = entry; else keys.push(entry);
+    config.keys = keys;
+    config.activeKeyIndex = idx;
+    config.key = newKey;
+    saveSettingsDebounced();
+    renderConfigList();
+    toastr.success(`「${config.name}」新 key …${newKey.slice(-4)} 已填入并应用，旧 key 已顶掉`, 'API配置管理器');
+    await applyConfig(config);
+    return true;
+}
+async function replaceConfigKey(index) {
+    const config = extension_settings[MODULE_NAME].configs[index];
+    if (!config) return;
+    const stashKey = extractFromStash($('#api-config-stash').val() || '').keys[0] || '';
+    const input = prompt(`给「${config.name}」填新 key 直达（不进编辑页，保存并应用，旧 key 直接顶掉）：\n粘贴新 key；留空则用剪切板暂存识别到的 key${stashKey ? '（…' + stashKey.slice(-4) + '）' : '（暂存里没认到 key）'}`, '');
+    if (input === null) return;
+    const newKey = input.trim() || stashKey;
+    if (!newKey) { toastr.warning('没拿到新 key，先把新 key 粘到剪切板暂存识别，或直接粘贴', 'API配置管理器'); return; }
+    await replaceConfigKeyDirect(index, newKey);
+}
+
 function renderConfigList() {
+    renderFavBar();
     const container = $('#api-config-list');
     container.empty();
 
@@ -1439,9 +1802,11 @@ function editConfig(index) {
     $('#api-config-rpm').val(config.rpmTag || '');
     $('#api-config-favorite').prop('checked', !!config.favorite);
 
-    // 隐藏模型选择下拉框
-    $('#api-config-model-picker').hide();
+    // 隐藏并清空上一站的模型清单（按 URL 隔离，编辑别站不串清单）
+    clearFetchedModels();
 
+    syncCurrentGroupLabel();
+    switchAcmTab('new');
     // 设置编辑模式
     editingIndex = index;
     $('#api-config-save').text('更新配置');
@@ -1474,10 +1839,39 @@ function cancelEditConfig() {
     $('#api-config-note').val('');
     $('#api-config-rpm').val('');
     $('#api-config-favorite').prop('checked', false);
-    $('#api-config-model-picker').hide();
+    clearFetchedModels();
+    syncCurrentGroupLabel();
     updateFormBySource($('#api-config-source').val());
 
     toastr.info('已取消编辑，切换到新建配置模式', 'API配置管理器');
+}
+
+
+// fixed.9 三标签页：1新建API / 2分组 / 3常用模板。切页只显隐面板，表单 DOM 不动，填写不丢。
+function switchAcmTab(name) {
+    $('.acm-tab-btn').each(function () {
+        const on = $(this).data('acm-tab') === name;
+        $(this).toggleClass('active', on).attr('aria-selected', on ? 'true' : 'false');
+    });
+    $('.acm-tab-panel').each(function () {
+        $(this).prop('hidden', $(this).data('acm-panel') !== name);
+    });
+}
+function syncCurrentGroupLabel() {
+    const g = ($('#api-config-group').val() || '').trim();
+    $('#acm-current-group').text(g || '未选');
+    $('.acm-group-chip').each(function () {
+        $(this).toggleClass('active', $(this).data('group') === g);
+    });
+}
+function pickUrlTemplate(index) {
+    const t = URL_TEMPLATES[parseInt(index)];
+    if (!t) return;
+    $('#api-config-url').val(t.url).trigger('input');
+    if (!$('#api-config-name').val().trim()) $('#api-config-name').val(t.name);
+    $('#api-config-url-template').val(String(index));
+    switchAcmTab('new');
+    toastr.info(t.hint, 'API配置管理器');
 }
 
 // 创建UI
@@ -1502,6 +1896,17 @@ async function createUI() {
                         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                     </div>
                     <div class="inline-drawer-content">
+                        <div class="api-config-section acm-favbar-section">
+                            <h4>收藏渠道快速切换</h4>
+                            <div id="acm-fav-bar" class="acm-fav-bar"></div>
+                            <small>点站名直接应用该站 URL+key+当前模型，不用下滑找分组；中午 key 失效：剪切板暂存粘新 key 识别后选渠道直达，或点站旁「填新key」；旧 key 直接顶掉只留一条。</small>
+                        </div>
+                        <div class="acm-tabs" role="tablist" aria-label="API配置管理器分页">
+                            <button type="button" class="menu_button acm-tab-btn active" data-acm-tab="new" role="tab" aria-selected="true">1 新建API</button>
+                            <button type="button" class="menu_button acm-tab-btn" data-acm-tab="group" role="tab" aria-selected="false">2 分组</button>
+                            <button type="button" class="menu_button acm-tab-btn" data-acm-tab="template" role="tab" aria-selected="false">3 常用模板</button>
+                        </div>
+                        <div class="acm-tab-panel" data-acm-panel="new">
                         <div class="api-config-section">
                             <h4>剪切板暂存</h4>
                             <textarea id="api-config-stash" class="text_pole" rows="4" placeholder="把 DC 复制的整段粘这里，自动认 url 和 key；人工加码的在这里手动选字。内容持久保存，断网刷新不丢。"></textarea>
@@ -1517,12 +1922,14 @@ async function createUI() {
                             <h4>添加新配置</h4>
                             <div class="flex-container flexFlowColumn flexGap5">
                                 <input type="text" id="api-config-name" placeholder="配置名称 (例如: OpenAI GPT-4)" class="text_pole">
-                                <input type="text" id="api-config-group" list="api-config-group-list" placeholder="分组：下拉选已有/模板，或打新名" class="text_pole"><datalist id="api-config-group-list"></datalist>
+                                <div class="acm-current-group-row">
+                                    <span>分组：<b id="acm-current-group">未选</b></span>
+                                    <button type="button" id="acm-goto-group" class="menu_button">去页面2选分组</button>
+                                </div>
                                 <select id="api-config-source" class="text_pole">
                                     <option value="${CHAT_COMPLETION_SOURCES.CUSTOM}">Custom (OpenAI兼容)</option>
                                     <option value="${CHAT_COMPLETION_SOURCES.MAKERSUITE}">Google AI Studio</option>
                                 </select>
-                                <select id="api-config-url-template" class="text_pole"><option value="">常用地址模板（选了自动填URL，贴key保存）</option>${URL_TEMPLATES.map((t,i)=>`<option value="${i}">${t.name} · ${t.url}</option>`).join('')}</select>
                                 <input type="text" id="api-config-url" placeholder="Custom API URL (例如: https://api.openai.com/v1)" class="text_pole">
                                 <div id="api-config-keys"></div>
                                 <button id="api-config-add-key" class="menu_button">+ 加一个 key（同地址多key/群友鸡蛋）</button>
@@ -1537,7 +1944,7 @@ async function createUI() {
                                     <input type="text" id="api-config-model-search" placeholder="搜索过滤模型（例如: helium）" class="text_pole">
                                     <div id="api-config-model-list"></div>
                                 </div>
-                                <small>获取模型后搜索过滤，点 Pin 收藏到本配置；只 Pin 的显示在卡片上，未 Pin 的不占卡片。</small>
+                                <small>获取模型后按家族分段（Gemini 内再分 3.6/3.8/4he/4hy/4a/4c），模型名右边 ☆ 点成 ★ 收藏到本配置；收藏的模型在下方卡片上一键切换，只换模型不换 URL/key，不用重拉列表。</small>
                                 <input type="text" id="api-config-note" placeholder="站点备注小字 (可选，例如: 新鲜鸡蛋/易死)" class="text_pole">
                                 <input type="text" id="api-config-rpm" placeholder="RPM标签 (可选，例如: 3；留空从分组名/备注识别3RPM，应用时自动写PVP重试间隔)" class="text_pole">
                                 <label class="checkbox_label"><input type="checkbox" id="api-config-favorite"> 收藏（置顶收纳区）</label>
@@ -1549,18 +1956,58 @@ async function createUI() {
                             </div>
                             <small id="api-config-source-hint">Custom：使用OpenAI兼容接口（可用于反代OpenAI兼容服务）。</small>
                         </div>
+                        </div>
+                        <div class="acm-tab-panel" data-acm-panel="group" hidden>
                         <div class="api-config-section">
-                            <h4>已保存的配置</h4>
+                            <h4>选分组（给页面1的新建/编辑配置用）</h4>
+                            <input type="text" id="api-config-group" list="api-config-group-list" placeholder="分组：下拉选已有/模板，或打新名" class="text_pole"><datalist id="api-config-group-list"></datalist>
+                            <small>点下面已有分组直接选好并跳回页面1；打新名后切回页面1保存即建组。留空=未分组。</small>
+                            <div id="acm-group-chips" class="acm-chip-row"></div>
+                            <div class="acm-action-row">
+                                <button type="button" id="acm-group-clear" class="menu_button">清空分组（未分组）</button>
+                                <button type="button" id="acm-group-back" class="menu_button">选好了，回页面1</button>
+                            </div>
+                        </div>
+                        <div class="api-config-section">
+                            <h4>分组管理</h4>
                             <div class="acm-action-row">
                                 <button id="api-config-snapshot" class="menu_button" title="只快照分组归属，不存key；可多份，随时一键恢复">快照当前分组</button>
                                 <button id="api-config-autoclassify" class="menu_button" title="官方站按站名、公益按RPM保留；预览勾选确认后执行，执行前自动快照">自动归类建议</button>
-                                <button id="api-config-check-all" class="menu_button">检测全部站点</button>
                                 <button id="api-config-merge-case" class="menu_button" title="3RPM/3rpm 这类大小写重复分组并成一个">合并大小写重复分组</button>
                             </div>
+                            <small>重分组在下方配置列表的分组头上点「重分组」；改名前自动快照，可一键恢复原分组。</small>
                             <div id="api-config-snapshots"></div>
                             <div id="api-config-autoclassify-preview"></div>
-                            <div id="api-config-list"></div>
                         </div>
+                        </div>
+                        <div class="acm-tab-panel" data-acm-panel="template" hidden>
+                        <div class="api-config-section">
+                            <h4>常用地址模板</h4>
+                            <select id="api-config-url-template" class="text_pole"><option value="">常用地址模板（选了自动填URL，贴key保存）</option>${URL_TEMPLATES.map((t,i)=>`<option value="${i}">${t.name} · ${t.url}</option>`).join('')}</select>
+                            <small>点模板卡片自动填 URL（名称空时带模板名）并跳回页面1贴 key。</small>
+                            <div class="acm-template-list">
+                                ${URL_TEMPLATES.map((t,i)=>`<button type="button" class="menu_button acm-template-pick" data-template-index="${i}"><b>${t.name}</b><span class="acm-template-url">${t.url}</span><span class="acm-template-hint">${t.hint}</span></button>`).join('')}
+                            </div>
+                        </div>
+                        </div>
+                        <div class="api-config-section acm-saved-section">
+                            <h4>已保存的配置</h4>
+                            <div class="acm-action-row">
+                                <button id="api-config-check-all" class="menu_button">检测全部站点</button>
+                                <button id="acm-detect-dup-keys" class="menu_button" title="扫描酒馆原生 API key 下拉里的重复条目（只看名称/尾号，不露明文）">检测重复key</button>
+                            </div>
+                            <div id="acm-dup-result"></div>
+                            <div class="acm-key-snap-head">
+                                <b>key 快照备份</b>
+                                <small>整页备份：换key/去重/批量删除前自动快照全部配置与key条目，按日期列。本地快照存浏览器明文（云酒馆站方可能看到本地存储，介意就导出后清除）；导出必须设密码加密，密码不保存不上传。</small>
+                            </div>
+                            <div class="acm-action-row">
+                                <button id="acm-key-snap-import" class="menu_button">导入加密备份恢复</button>
+                                <button id="acm-key-snap-clear" class="menu_button">清除本地快照</button>
+                                <input type="file" id="acm-key-snap-file" accept=".json,application/json" style="display:none">
+                            </div>
+                            <div id="acm-key-snapshots"></div>
+                            <div id="api-config-list"></div>
                     </div>
                 </div>
             </div>
@@ -1605,13 +2052,35 @@ function bindEvents() {
     // 获取模型列表
     $(document).on('click', '#api-config-fetch-models', fetchAvailableModels);
 
-    // 地址模板：选了自动填 url，名称空时带上模板名
+    // 地址模板（页面3）：选了自动填 url，名称空时带上模板名，跳回页面1贴 key
     $(document).on('change', '#api-config-url-template', function() {
-        const t = URL_TEMPLATES[parseInt($(this).val())];
-        if (!t) return;
-        $('#api-config-url').val(t.url).trigger('input');
-        if (!$('#api-config-name').val().trim()) $('#api-config-name').val(t.name);
-        toastr.info(t.hint, 'API配置管理器');
+        pickUrlTemplate($(this).val());
+    });
+    $(document).on('click', '.acm-template-pick', function() {
+        pickUrlTemplate($(this).data('template-index'));
+    });
+
+    // fixed.9 三标签页切换 + 分组选择联动
+    $(document).on('click', '.acm-tab-btn', function() {
+        switchAcmTab($(this).data('acm-tab'));
+    });
+    $(document).on('click', '#acm-goto-group', function() { switchAcmTab('group'); });
+    $(document).on('click', '#acm-group-back', function() { syncCurrentGroupLabel(); switchAcmTab('new'); });
+    $(document).on('click', '#acm-group-clear', function() {
+        $('#api-config-group').val('');
+        syncCurrentGroupLabel();
+        switchAcmTab('new');
+    });
+    $(document).on('click', '.acm-group-chip', function() {
+        $('#api-config-group').val($(this).data('group'));
+        syncCurrentGroupLabel();
+        switchAcmTab('new');
+    });
+    $(document).on('input change', '#api-config-group', syncCurrentGroupLabel);
+
+    // URL 改到别的站：旧站模型清单作废，不串站（同 URL 多 key 不受影响）
+    $(document).on('input change', '#api-config-url', function() {
+        if (fetchedModels.length && normalizeStationUrl($(this).val()) !== fetchedModelsForUrl) clearFetchedModels();
     });
 
     // 切换来源（更新表单展示）
@@ -1677,6 +2146,60 @@ function bindEvents() {
         pinned = pinned.includes(model) ? pinned.filter(m => m !== model) : [...pinned, model];
         $('#api-config-model').val(pinned.join(', '));
         renderModelPicker();
+    });
+
+    // 重复key检测 + 多选批量删 + 快照导出/恢复
+    $(document).on('click', '#acm-detect-dup-keys', renderDuplicateKeys);
+    $(document).on('click', '.acm-dup-select-all', function() {
+        $(`.acm-dup-section[data-dup-section="${$(this).data('section')}"] .acm-dup-check`).prop('checked', true);
+    });
+    $(document).on('click', '.acm-dup-select-none', function() {
+        $(`.acm-dup-section[data-dup-section="${$(this).data('section')}"] .acm-dup-check`).prop('checked', false);
+    });
+    $(document).on('click', '#acm-dup-delete-checked', async function() {
+        const list = $('.acm-dup-check:checked').map(function() {
+            return { secretKey: $(this).data('secret-key'), id: $(this).data('id') };
+        }).get();
+        await deleteSecretEntries(list, '批量删除重复key');
+    });
+    $(document).on('click', '#acm-dup-dedupe-exact', async function() {
+        const { exact } = await scanDuplicateKeys();
+        const list = [];
+        exact.forEach(g => {
+            const keep = g.find(e => e.active) || g[0];
+            g.forEach(e => { if (e !== keep) list.push({ secretKey: e.secretKey, id: e.id }); });
+        });
+        if (!list.length) { toastr.info('没有完全重复条目可去重', 'API配置管理器'); return; }
+        await deleteSecretEntries(list, '一键去重完全重复key');
+    });
+    $(document).on('click', '.acm-key-snap-export', function() { exportKeySnapshot($(this).data('id')); });
+    $(document).on('click', '.acm-key-snap-restore', function() { restoreKeySnapshot($(this).data('id')); });
+    $(document).on('click', '#acm-key-snap-import', function() { $('#acm-key-snap-file').trigger('click'); });
+    $(document).on('change', '#acm-key-snap-file', async function() {
+        const file = this.files?.[0];
+        this.value = '';
+        if (file) await importEncryptedBackup(file);
+    });
+    $(document).on('click', '#acm-key-snap-clear', function() {
+        if (!confirm('清除全部本地 key 快照？导出过的加密备份不受影响。')) return;
+        localStorage.removeItem(KEY_SNAPSHOT_STORE);
+        renderKeySnapshots();
+        toastr.success('本地快照已清除', 'API配置管理器');
+    });
+
+    // 收藏渠道快速切换：点站名直接应用 URL+key+当前模型
+    $(document).on('click', '.acm-fav-quick', async function() {
+        const config = extension_settings[MODULE_NAME].configs[parseInt($(this).data('index'))];
+        if (config) await applyConfig(config);
+    });
+    // 暂存识别 key 直接填入某渠道（收藏优先列），不进编辑页
+    $(document).on('click', '.acm-stash-key-to-channel', async function() {
+        const idx = parseInt($(this).closest('.acm-stash-channel-row').find('.acm-stash-channel').val());
+        await replaceConfigKeyDirect(idx, $(this).data('val'));
+    });
+    // 同站换 key（快捷条/卡片）
+    $(document).on('click', '.acm-replace-key', function() {
+        replaceConfigKey(parseInt($(this).data('index')));
     });
 
     // 应用配置
@@ -1899,8 +2422,9 @@ async function initExtension() {
     renderKeyRows([]);
     refreshGroupOptions();
     renderSnapshots();
+    renderKeySnapshots();
     renderConfigList();
-    setInterval(() => { if ($('#api-config-list').length) renderConfigList(); }, 60000);
+    setInterval(() => { if ($('#api-config-list').is(':visible')) renderConfigList(); }, 60000); // 面板关闭不渲染，冷却倒计时仅打开时刷新
 
     // 不再启动时自动查更新（拖慢加载且弹窗打扰），手动点更新按钮查
 }

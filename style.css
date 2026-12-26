@@ -649,3 +649,154 @@
 .acm-preview-check { flex-shrink: 0; }
 .acm-preview-name, .acm-preview-host, .acm-preview-move, .acm-preview-reason { min-width: 0; word-break: break-all; }
 .acm-preview-box .acm-action-row { margin-top: 6px; }
+
+/* fixed.9 三标签页：1新建API / 2分组 / 3常用模板；大模块卡片分割，方角跟主题，控件外发光 */
+.acm-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 4px 0 10px 0;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--SmartThemeBorderColor);
+}
+.acm-tab-btn {
+    flex: 1 1 100px;
+    padding: 8px 6px;
+    border-radius: 3px;
+    font-size: 13px;
+    font-weight: bold;
+    border: 1px solid var(--SmartThemeBorderColor);
+    opacity: .75;
+}
+.acm-tab-btn:hover, .acm-tab-btn:focus-visible {
+    opacity: 1;
+    box-shadow: 0 0 4px var(--SmartThemeEmColor);
+}
+.acm-tab-btn.active {
+    opacity: 1;
+    border-color: var(--SmartThemeEmColor);
+    color: var(--SmartThemeEmColor);
+    box-shadow: 0 0 4px var(--SmartThemeEmColor), inset 0 -2px 0 var(--SmartThemeEmColor);
+}
+.acm-tab-panel[hidden] { display: none !important; }
+/* 大模块之间明确分割：每块独立卡片边框 */
+.api_config_settings .api-config-section {
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 4px;
+    padding: 10px;
+    margin-bottom: 12px;
+    background: var(--SmartThemeBotMesBlurTintColor, var(--SmartThemeBlurTintColor));
+}
+.api_config_settings .api-config-section > h4 {
+    padding-bottom: 6px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+}
+.acm-saved-section { margin-top: 4px; }
+/* 页面1当前分组行 */
+.acm-current-group-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px dashed var(--SmartThemeBorderColor);
+    border-radius: 3px;
+    font-size: 13px;
+}
+.acm-current-group-row > span { flex: 1 1 140px; min-width: 0; word-break: break-all; }
+#acm-goto-group { padding: 5px 10px; border-radius: 3px; box-shadow: 0 0 3px var(--SmartThemeEmColor); }
+/* 页面2分组 chips */
+.acm-chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+.acm-group-chip {
+    padding: 6px 10px;
+    border-radius: 3px;
+    font-size: 12px;
+    border: 1px solid var(--SmartThemeBorderColor);
+}
+.acm-group-chip:hover, .acm-group-chip:focus-visible { box-shadow: 0 0 3px var(--SmartThemeEmColor); }
+.acm-group-chip.active {
+    border-color: var(--SmartThemeEmColor);
+    color: var(--SmartThemeEmColor);
+    box-shadow: 0 0 4px var(--SmartThemeEmColor);
+    font-weight: bold;
+}
+.acm-chip-count { margin-left: 6px; opacity: .65; font-size: 11px; }
+#api-config-group { width: 100%; }
+/* 页面3模板卡片 */
+#api-config-url-template { width: 100%; margin-bottom: 6px; }
+.acm-template-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.acm-template-pick {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 3px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    text-align: left;
+    white-space: normal;
+    word-break: break-all;
+}
+.acm-template-pick:hover, .acm-template-pick:focus-visible { box-shadow: 0 0 4px var(--SmartThemeEmColor); border-color: var(--SmartThemeEmColor); }
+.acm-template-url { font-family: monospace; font-size: 12px; opacity: .85; word-break: break-all; }
+.acm-template-hint { font-size: 12px; opacity: .7; white-space: normal; word-break: break-all; }
+/* 面板内下拉/输入聚焦外发光，一眼可点 */
+.api_config_settings select:focus,
+.api_config_settings .text_pole:focus {
+    box-shadow: 0 0 3px var(--SmartThemeEmColor);
+    outline: none;
+}
+@media (max-width: 480px) {
+    .acm-tab-btn { flex: 1 1 30%; font-size: 12px; padding: 8px 2px; }
+    .api_config_settings .api-config-section { padding: 8px; }
+}
+/* fixed.9 模型列表分组分隔条 */
+.acm-model-sep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 4px 0;
+    padding: 4px 8px;
+    border-top: 2px solid var(--SmartThemeEmColor);
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    background: var(--SmartThemeBotMesBlurTintColor, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeEmColor);
+    font-weight: bold;
+    font-size: 12px;
+    letter-spacing: 1px;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+.acm-model-sep-count { opacity: .65; font-weight: normal; letter-spacing: 0; }
+.acm-model-subsep { margin-left: 14px; border-top-width: 1px; font-size: 11px; opacity: .9; }
+.api-config-model-pin.pinned { color: var(--SmartThemeEmColor); border-color: var(--SmartThemeEmColor); box-shadow: 0 0 3px var(--SmartThemeEmColor); }
+.api-config-model-btns .acm-model-current { border-color: var(--SmartThemeEmColor); color: var(--SmartThemeEmColor); box-shadow: 0 0 3px var(--SmartThemeEmColor); font-weight: bold; }
+/* fixed.9 收藏渠道快速切换条 */
+.acm-fav-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+.acm-fav-chip { display: inline-flex; gap: 0; align-items: stretch; }
+.acm-fav-quick {
+    display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    padding: 6px 10px; border-radius: 3px 0 0 3px; font-size: 13px; font-weight: bold;
+    border: 1px solid var(--SmartThemeBorderColor); text-align: left; white-space: normal; word-break: break-all;
+}
+.acm-fav-model { font-size: 11px; font-weight: normal; opacity: .75; word-break: break-all; }
+.acm-fav-on { font-size: 11px; color: var(--SmartThemeEmColor); }
+.acm-fav-chip.active .acm-fav-quick { border-color: var(--SmartThemeEmColor); color: var(--SmartThemeEmColor); box-shadow: 0 0 3px var(--SmartThemeEmColor); }
+.acm-fav-chip .acm-replace-key { border-radius: 0 3px 3px 0; padding: 6px 8px; font-size: 12px; border: 1px solid var(--SmartThemeBorderColor); border-left: none; }
+.acm-fav-quick:hover, .acm-replace-key:hover { box-shadow: 0 0 3px var(--SmartThemeEmColor); }
+.acm-key-dead { color: #c62828; font-size: 11px; font-weight: bold; }
+.acm-stash-channel-row .acm-stash-channel { flex: 0 1 180px; min-width: 120px; }
+.acm-stash-channel-row .acm-stash-key-to-channel { box-shadow: 0 0 3px var(--SmartThemeEmColor); border-color: var(--SmartThemeEmColor); }
+/* fixed.9 重复key检测 + key快照 */
+.acm-dup-section { margin: 8px 0; border-top: 1px solid var(--SmartThemeBorderColor); padding-top: 6px; }
+.acm-dup-head { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 4px; }
+.acm-dup-head b { flex: 1 1 200px; font-size: 12px; }
+.acm-dup-head .menu_button { padding: 4px 10px; font-size: 12px; }
+.acm-dup-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 2px; font-size: 12px; cursor: pointer; }
+.acm-dup-label { font-weight: bold; word-break: break-all; }
+.acm-dup-tail, .acm-dup-src { opacity: .75; }
+.acm-key-snap-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 10px 0 4px 0; }
