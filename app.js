@@ -46,7 +46,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.12',
+    version: '1.3.1-fixed.13',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -247,7 +247,8 @@ function modelPrefixLabel(model) {
 function renderModelPicker() {
     const kw = ($('#api-config-model-search').val() || '').trim().toLowerCase();
     const pinned = parseModels($('#api-config-model').val());
-    const list = fetchedModels.filter(m => !kw || m.toLowerCase().includes(kw));
+    const all = fetchedModels.filter(m => !kw || m.toLowerCase().includes(kw));
+    const list = all.slice(0, 300); // 长列表封顶渲染，搜关键词缩小范围，不一次铺几千行卡死手机
     const box = $('#api-config-model-list');
     if (!list.length) { box.html('<small>没有匹配的模型</small>'); return; }
     const rowHtml = m => {
@@ -283,11 +284,13 @@ function renderModelPicker() {
     }
     const others = unknown.filter(m => !modelPrefixLabel(m));
     if (others.length) html += sep('其他', others.length) + others.map(rowHtml).join('');
+    if (all.length > list.length) html += `<small>共 ${all.length} 个，只显示前 ${list.length} 个，搜索关键词缩小范围</small>`;
     box.html(html);
 }
 
 // 编辑状态
 let editingIndex = -1;
+let editingIdentity = '';
 let acmRefreshTimer = null; // 热更拆卸时清掉，防双跑
 
 async function findExistingSecretIdByValue(key, value) {
@@ -302,13 +305,13 @@ async function findExistingSecretIdByValue(key, value) {
 
     // If secret values are masked, trying to read every entry would be very slow.
     // Only attempt server-side reads if we can read at least one secret value.
-    const probeId = secrets.find(s => s?.id)?.id;
-    if (!probeId) return null;
-    const probeValue = await findSecret(key, probeId);
+    // 508 条 secrets 时逐条 findSecret 是几百个请求：先按掩码尾号筛候选，只查同尾号的几条
+    const tail = String(value).slice(-4);
+    const candidates = secrets.filter(x => x?.id && String(x.value || '').slice(-4) === tail);
+    if (!candidates.length) return null;
+    const probeValue = await findSecret(key, candidates[0].id);
     if (!probeValue) return null;
-
-    // 并行查，避免逐个串行请求拖慢切换
-    const values = await Promise.all(secrets.filter(x => x?.id).map(async x => [x.id, await findSecret(key, x.id)]));
+    const values = await Promise.all(candidates.map(async x => [x.id, await findSecret(key, x.id)]));
     const hit = values.find(([, v]) => v && v === value);
     return hit ? hit[0] : null;
 }
@@ -472,7 +475,10 @@ async function getCurrentApiConfig() {
 }
 
 // 应用配置到表单
+let acmApplying = false;
 async function applyConfig(config, modelOverride, keyIndexOverride) {
+    if (acmApplying) { toastr.warning('正在应用上一配置，稍等一下', 'API配置管理器'); return; }
+    acmApplying = true;
     try {
         if (!$('#api_button_openai').length || !$('#chat_completion_source').length) {
             throw new Error('未找到API连接界面元素，请在OpenAI/Chat Completions设置页使用此扩展');
@@ -536,8 +542,9 @@ async function applyConfig(config, modelOverride, keyIndexOverride) {
 
         // 自动重新连接
         $('#api_button_openai').trigger('click');
-        // 应用后自动检测 key 活否（不阻塞连接）；失败且报错带冷却信息则自动开始倒计时
-        checkConfigHealth(extension_settings[MODULE_NAME].configs.indexOf(config), keyEntry?.value, keyEntry).then(h => {
+        // 应用后自动检测 key 活否（不阻塞连接）；同配置 5 分钟内不重复检测，省 RPM 不撞墙
+        if (Date.now() - (config.health?.checkedAt || 0) < 5 * 60e3) { /* 近期已检测，跳过 */ }
+        else checkConfigHealth(extension_settings[MODULE_NAME].configs.indexOf(config), keyEntry?.value, keyEntry).then(h => {
             if (h?.status === 'alive') toastr.success(`key ${keyEntry ? keyTail(keyEntry.value) : ''} 检测活`, 'API配置管理器');
             else if (h?.status === 'dead') toastr.warning(`key 检测疑似死链${h.detail ? '：' + h.detail : ''}`, 'API配置管理器');
         }).catch(() => {});
@@ -550,7 +557,7 @@ async function applyConfig(config, modelOverride, keyIndexOverride) {
     } catch (error) {
         console.error('应用配置时出错:', error);
         toastr.error(`应用配置失败: ${error.message}`, 'API配置管理器');
-    }
+    } finally { acmApplying = false; }
 }
 
 // 智能等待连接并设置模型
@@ -672,7 +679,12 @@ async function fetchAvailableModels() {
             throw new Error('请先填密钥，或保存并应用后在酒馆里拉模型');
         }
 
-        const response = await fetch(modelsUrl, { method: 'GET', headers, cache: 'no-cache' });
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        let response;
+        try { response = await fetch(modelsUrl, { method: 'GET', headers, cache: 'no-cache', signal: ctrl.signal }); }
+        catch (e) { throw new Error(e.name === 'AbortError' ? '拉模型超时（15秒），站没响应' : e.message); }
+        finally { clearTimeout(timer); }
 
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${response.statusText}（直连失败可能是对方不支持跨域，可保存并应用后在酒馆连接页拉模型）`);
@@ -690,7 +702,8 @@ async function fetchAvailableModels() {
         if (rawList) {
             data.data = rawList;
             // 按模型ID排序，渲染可搜索 + pin 的列表（只 pin 的进配置、显示在卡片）
-            const models = data.data.sort((a, b) => a.id.localeCompare(b.id));
+            const models = [...new Map(data.data.filter(m => m && m.id != null).map(m => [String(m.id), { id: String(m.id) }])).values()]
+                .sort((a, b) => a.id.localeCompare(b.id));
             fetchedModels = models.map(m => m.id);
             fetchedModelsForUrl = normalizeStationUrl(source === CHAT_COMPLETION_SOURCES.CUSTOM ? customUrl : (reverseProxy || 'makersuite'));
             $('#api-config-model-search').val('');
@@ -820,6 +833,14 @@ async function saveNewConfig() {
     }
 
     if (editingIndex >= 0) {
+        const editingNow = extension_settings[MODULE_NAME].configs[editingIndex];
+        if (!editingNow || configIdentity(editingNow) !== editingIdentity) {
+            toastr.error('编辑期间配置列表变了（增删过），为防覆盖错配置已取消保存，请重新点编辑', 'API配置管理器', { timeOut: 12000 });
+            editingIndex = -1; editingIdentity = '';
+            $('#api-config-save').text('保存配置'); $('#api-config-cancel').hide();
+            renderConfigList();
+            return;
+        }
         // 更新现有配置（编辑模式）
         const previousConfig = extension_settings[MODULE_NAME].configs[editingIndex];
         const secretKey = SOURCE_SECRET_KEYS[source];
@@ -838,7 +859,7 @@ async function saveNewConfig() {
 
         extension_settings[MODULE_NAME].configs[editingIndex] = config;
         toastr.success(`已更新配置: ${name}`, 'API配置管理器');
-        editingIndex = -1; // 重置编辑状态
+        editingIndex = -1; editingIdentity = ''; // 重置编辑状态
         $('#api-config-save').text('保存配置'); // 重置按钮文本
         $('#api-config-cancel').hide(); // 隐藏取消按钮
     } else {
@@ -846,6 +867,7 @@ async function saveNewConfig() {
         const existingIndex = extension_settings[MODULE_NAME].configs.findIndex(c => c.name === name);
 
         if (existingIndex >= 0) {
+            if (!confirm(`已有同名配置「${name}」，保存将覆盖它（URL/key/模型全换）。确定覆盖？`)) return;
             // 更新现有配置
             const previousConfig = extension_settings[MODULE_NAME].configs[existingIndex];
             const secretKey = SOURCE_SECRET_KEYS[source];
@@ -1065,9 +1087,14 @@ async function checkAndPromptUpdate() {
 }
 
 // 删除配置
-function deleteConfig(index) {
+async function deleteConfig(index) {
     const config = extension_settings[MODULE_NAME].configs[index];
-    if (confirm(`确定要删除配置 "${config.name}" 吗？`)) {
+    if (!config) return;
+    if (confirm(`确定要删除配置 "${config.name}" 吗？删前自动快照，可在 key 快照恢复。`)) {
+        if (!(await createKeySnapshot(`删配置「${config.name}」前自动快照`))) {
+            toastr.error('快照没存上（本地存储满），已取消删除，先导出/清除旧快照', 'API配置管理器');
+            return;
+        }
         extension_settings[MODULE_NAME].configs.splice(index, 1);
         saveSettingsDebounced();
         renderConfigList();
@@ -1095,7 +1122,7 @@ function refreshGroupOptions() {
 }
 
 // 站点检测：直连 /models，不写 secrets
-async function checkConfigHealth(index, keyOverride, keyEntry) {
+async function checkConfigHealth(index, keyOverride, keyEntry, opts = {}) {
     const config = extension_settings[MODULE_NAME].configs[index];
     if (!config) return;
     const source = normalizeSource(config.source);
@@ -1141,7 +1168,7 @@ async function checkConfigHealth(index, keyOverride, keyEntry) {
         } finally { clearTimeout(timer); }
     }
     saveSettingsDebounced();
-    renderConfigList();
+    if (!opts.skipRender) renderConfigList();
     return config.health;
 }
 
@@ -1149,10 +1176,18 @@ async function checkAllHealth() {
     const btn = $('#api-config-check-all');
     btn.prop('disabled', true).text('检测中...');
     try {
-        for (let i = 0; i < extension_settings[MODULE_NAME].configs.length; i++) {
-            await checkConfigHealth(i);
-        }
-        toastr.success('全部检测完成', 'API配置管理器');
+        const total = extension_settings[MODULE_NAME].configs.length;
+        let done = 0, next = 0;
+        const worker = async () => {
+            while (next < total) {
+                const i = next++;
+                await checkConfigHealth(i, null, null, { skipRender: true });
+                btn.text(`检测中 ${++done}/${total}...`);
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, total || 1) }, worker)); // 并发4，不串行等几分钟也不打爆站
+        renderConfigList();
+        toastr.success(`全部检测完成（${total} 条）`, 'API配置管理器');
     } finally {
         btn.prop('disabled', false).text('检测全部站点');
     }
@@ -1188,7 +1223,7 @@ function renderStashExtract() {
     const ordered = configs.map((c, i) => ({ c, i })).sort((a, b) => (b.c.favorite ? 1 : 0) - (a.c.favorite ? 1 : 0));
     const channelOptions = ordered.map(({ c, i }) => `<option value="${i}">${c.favorite ? '★ ' : ''}${escHtml(c.name)}</option>`).join('');
     keys.forEach(k => {
-        html += `<div class="api-config-stash-row"><span class="api-config-stash-val">${escHtml(k)}</span><button class="menu_button api-config-stash-fill" data-target="key" data-val="${escHtml(k)}">填Key</button></div>`;
+        html += `<div class="api-config-stash-row"><span class="api-config-stash-val">key …${escHtml(k.slice(-4))}（${k.length}字符，不显示明文）</span><button class="menu_button api-config-stash-fill" data-target="key" data-val="${escHtml(k)}">填Key</button></div>`;
         if (ordered.length) {
             html += `<div class="api-config-stash-row acm-stash-channel-row"><span class="api-config-stash-val">识别 key 直接填入渠道（收藏优先，顶掉旧key并应用）：</span><select class="text_pole acm-stash-channel">${channelOptions}</select><button class="menu_button acm-stash-key-to-channel" data-val="${escHtml(k)}">填入该渠道</button></div>`;
         }
@@ -1197,9 +1232,11 @@ function renderStashExtract() {
 }
 
 
+let acmPvpFoundCache = null; // renderConfigList 一轮只查一次，不每卡扫 localStorage
 function buildConfigItem(config, index) {
     const active = extension_settings[MODULE_NAME].activeConfig;
-    const isActive = active && active.name === config.name;
+    const isActive = active && active.name === config.name
+        && (!active.url || normalizeStationUrl(active.url) === normalizeStationUrl(config.customUrl || config.url || ''));
     const keys = getConfigKeys(config);
     const keyRows = keys.length ? `<div class="acm-card-keys">${keys.map((k, ki) => {
         const cd = cooldownInfo(k);
@@ -1236,7 +1273,7 @@ function buildConfigItem(config, index) {
                     const rpm = parseRpm(config);
                     if (!rpm) return '';
                     const ms = suggestedRetryMs(rpm);
-                    const pvpFound = findPvpRetrySettings().length === 1;
+                    const pvpFound = acmPvpFoundCache === null ? (acmPvpFoundCache = findPvpRetrySettings().length === 1) : acmPvpFoundCache;
                     return `<div class="acm-rpm-row"><span>${rpm}RPM · PVP重试间隔 <b>${ms}ms</b>（60000/${rpm} 加10%余量，应用本配置时自动写入）</span>
                         <button class="menu_button acm-write-retry-ms" data-ms="${ms}" data-rpm="${rpm}" title="立即写入PVP脚本重试延迟${pvpFound ? '（已找到PVP设置键）' : '（未找到PVP键，写通用键供PVP读）'}">写入PVP ${ms}ms</button></div>`;
                 })()}
@@ -1515,9 +1552,13 @@ async function createKeySnapshot(op) {
     };
     const list = loadKeySnapshots();
     list.unshift(snap);
-    try { localStorage.setItem(KEY_SNAPSHOT_STORE, JSON.stringify(list.slice(0, 10))); } catch (e) { console.warn('key快照保存失败', e); }
+    let savedOk = false;
+    for (const keep of [10, 5, 3, 1]) { // 存储满就少留几份，至少保住刚这份
+        try { localStorage.setItem(KEY_SNAPSHOT_STORE, JSON.stringify(list.slice(0, keep))); savedOk = true; break; } catch (e) { /* 继续减份重试 */ }
+    }
+    if (!savedOk) console.warn('key快照保存失败：本地存储满');
     renderKeySnapshots();
-    return snap;
+    return savedOk ? snap : null;
 }
 function renderKeySnapshots() {
     const box = $('#acm-key-snapshots');
@@ -1541,7 +1582,11 @@ function renderKeySnapshots() {
         </div>`).join('')}`).join(''));
 }
 // 导出加密：WebCrypto PBKDF2(SHA-256,15万轮)+AES-GCM，纯前端，密码不保存不上传
-const b64encode = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64encode = buf => { // 分块编码，大快照不爆栈
+    const bytes = new Uint8Array(buf); let out = '';
+    for (let i = 0; i < bytes.length; i += 32768) out += btoa(String.fromCharCode(...bytes.subarray(i, i + 32768)));
+    return out;
+};
 const b64decode = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
 async function deriveBackupKey(password, salt) {
     const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
@@ -1587,6 +1632,7 @@ async function importEncryptedBackup(file) {
     try { snap = await decryptBackup(payload, password); }
     catch (e) { toastr.error('密码不对或文件损坏，解不开', 'API配置管理器'); return; }
     // 解密成功走同一恢复路径：先存入本地快照列表再恢复（恢复前自动快照当前）
+    snap.id = `ksnap-import-${Date.now()}`; // 防与已有快照 id 撞车恢复错份
     const list = loadKeySnapshots();
     list.unshift(snap);
     try { localStorage.setItem(KEY_SNAPSHOT_STORE, JSON.stringify(list.slice(0, 10))); } catch (e) {}
@@ -1747,9 +1793,16 @@ async function deleteSecretEntries(list, op) {
     if (!list.length) { toastr.warning('没勾选要删的条目', 'API配置管理器'); return; }
     if (!deleteSecretFn) { toastr.error('当前酒馆版本没有 deleteSecret 接口，无法删除', 'API配置管理器'); return; }
     if (!confirm(`${op}：删除 ${list.length} 条 key 条目？\n删前自动快照，可在下方 key 快照恢复。`)) return;
-    await createKeySnapshot(op + '前自动快照');
-    for (const { secretKey, id } of list) await deleteSecretFn(secretKey, id);
-    toastr.success(`已删除 ${list.length} 条 key 条目`, 'API配置管理器');
+    if (!(await createKeySnapshot(op + '前自动快照'))) {
+        toastr.error('快照没存上（本地存储满），已取消删除，先导出/清除旧快照', 'API配置管理器');
+        return;
+    }
+    let okCount = 0, failCount = 0;
+    for (const { secretKey, id } of list) {
+        try { await deleteSecretFn(secretKey, id); okCount++; } catch (e) { failCount++; }
+    }
+    if (failCount) toastr.warning(`已删除 ${okCount} 条，${failCount} 条删除失败（看控制台），快照可恢复`, 'API配置管理器', { timeOut: 12000 });
+    else toastr.success(`已删除 ${okCount} 条 key 条目`, 'API配置管理器');
     await renderDuplicateKeys();
 }
 
@@ -1760,12 +1813,13 @@ function renderFavBar() {
     const configs = extension_settings[MODULE_NAME].configs || [];
     const active = extension_settings[MODULE_NAME].activeConfig;
     const favs = configs.map((config, index) => ({ config, index })).filter(x => x.config.favorite);
+    const isFavActive = c => active && active.name === c.name && (!active.url || normalizeStationUrl(active.url) === normalizeStationUrl(c.customUrl || c.url || ''));
     if (!favs.length) {
         bar.html('<small class="acm-fav-empty">还没有收藏渠道。在下方配置卡片点 ☆ 收藏，卡站/Naoya/PG 就会出现在这里一键切换。</small>');
         return;
     }
     bar.html(favs.map(({ config, index }) => {
-        const isActive = active && active.name === config.name;
+        const isActive = isFavActive(config);
         const model = config.model || getConfigModels(config)[0] || '未设模型';
         return `<span class="acm-fav-chip${isActive ? ' active' : ''}">
             <button type="button" class="menu_button acm-fav-quick" data-index="${index}" title="一键切换到 ${escHtml(config.name)}（URL+key+当前模型）">★ ${escHtml(config.name)}<span class="acm-fav-model">${escHtml(model)}</span>${isActive ? '<span class="acm-fav-on">生效中</span>' : ''}</button>
@@ -1779,10 +1833,12 @@ function renderFavBar() {
 async function replaceConfigKeyDirect(index, newKey) {
     const config = extension_settings[MODULE_NAME].configs[index];
     if (!config || !newKey) return false;
-    await createKeySnapshot(`换key「${config.name}」前自动快照`);
     const keys = getConfigKeys(config).map(k => ({ ...k }));
     const idx = keys[config.activeKeyIndex] ? config.activeKeyIndex : 0;
     if (keys[idx]?.value === newKey) { toastr.warning('这个 key 已经是该渠道当前 key', 'API配置管理器'); return false; }
+    if (!(await createKeySnapshot(`换key「${config.name}」前自动快照`))) {
+        toastr.warning('快照没存上（本地存储满），继续换 key 但旧 key 无快照可恢复', 'API配置管理器', { timeOut: 10000 });
+    }
     const entry = { value: newKey, type: keys[idx]?.type || '自有', source: `换key ${fmtTime(Date.now())}` };
     if (keys.length) keys[idx] = entry; else keys.push(entry);
     config.keys = keys;
@@ -1806,6 +1862,7 @@ async function replaceConfigKey(index) {
 }
 
 function renderConfigList() {
+    acmPvpFoundCache = null;
     renderFavBar();
     const container = $('#api-config-list');
     container.empty();
@@ -1889,8 +1946,9 @@ function editConfig(index) {
 
     syncCurrentGroupLabel();
     switchAcmTab('new');
-    // 设置编辑模式
+    // 设置编辑模式（记身份，列表增删导致下标漂移时保存前能发现）
     editingIndex = index;
+    editingIdentity = configIdentity(config);
     $('#api-config-save').text('更新配置');
     $('#api-config-cancel').show(); // 显示取消按钮
 
@@ -1906,7 +1964,7 @@ function editConfig(index) {
 // 取消编辑配置
 function cancelEditConfig() {
     // 重置编辑状态
-    editingIndex = -1;
+    editingIndex = -1; editingIdentity = '';
     $('#api-config-save').text('保存配置');
     $('#api-config-cancel').hide(); // 隐藏取消按钮
 
@@ -2173,7 +2231,7 @@ function bindEvents() {
     });
 
     // 分组折叠/展开
-    $(document).on('click.acmApp', '.api-config-group-header', function() {
+    $(document).on('click.acmApp', '.api-config-group-header:not(.api-config-fav-header)', function() {
         const header = $(this);
         const groupName = header.data('group');
         const content = header.next('.api-config-group-content');
@@ -2224,7 +2282,11 @@ function bindEvents() {
     });
 
     // 模型搜索过滤
-    $(document).on('input.acmApp', '#api-config-model-search', renderModelPicker);
+    let acmModelSearchTimer = null;
+    $(document).on('input.acmApp', '#api-config-model-search', function() {
+        clearTimeout(acmModelSearchTimer);
+        acmModelSearchTimer = setTimeout(renderModelPicker, 120);
+    });
     // Pin/取消 Pin：只 pin 的进上方模型框并显示在卡片
     $(document).on('click.acmApp', '.api-config-model-pin', function() {
         const model = $(this).data('model');
@@ -2517,7 +2579,7 @@ function bindEvents() {
     });
 
     // 回车保存配置
-    $(document).on('keypress.acmApp', '#api-config-name, #api-config-url, #api-config-reverse-proxy, #api-config-proxy-password, #api-config-model', function(e) {
+    $(document).on('keypress.acmApp', '#api-config-name, #api-config-url, #api-config-reverse-proxy, #api-config-proxy-password', function(e) {
         if (e.which === 13) {
             saveNewConfig();
         }
@@ -2538,7 +2600,11 @@ async function initExtension() {
     renderSnapshots();
     renderKeySnapshots();
     renderConfigList();
-    acmRefreshTimer = setInterval(() => { if ($('#api-config-list').is(':visible')) renderConfigList(); }, 60000); // 面板关闭不渲染，冷却倒计时仅打开时刷新
+    acmRefreshTimer = setInterval(() => {
+        // 只在有冷却倒计时时才重绘列表，空闲不整表重建（防滚动跳位/按钮闪）
+        const hasCooldown = extension_settings[MODULE_NAME].configs.some(c => getConfigKeys(c).some(k => k.cooldownStartAt));
+        if (hasCooldown && $('#api-config-list').is(':visible')) renderConfigList();
+    }, 60000);
 
     // 不再启动时自动查更新（拖慢加载且弹窗打扰），手动点更新按钮查
     // fixed.10：上次更新后刷新仍是旧版，明确提示重装路径，不让 sir 猜

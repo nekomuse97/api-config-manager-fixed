@@ -5,7 +5,7 @@
 import { extension_settings } from '../../../../../scripts/extensions.js';
 
 const MODULE_NAME = 'api-config-manager';
-const LOADER_VERSION = '1.3.1-fixed.11';
+const LOADER_VERSION = '1.3.1-fixed.13';
 const RAW_BASE = 'https://raw.githubusercontent.com/nekomuse97/api-config-manager-fixed/main/';
 const CACHE_KEY = 'acm-hot-cache-v1';
 const STYLE_ID = 'acm-hot-style';
@@ -54,17 +54,31 @@ function writeCache(version, app, css) {
     } catch (e) { /* 存不下不阻塞，断网回退内置版 */ }
 }
 
+function compareLoaderVersions(a, b) {
+    const pa = String(a || '').split(/[^0-9]+/).filter(Boolean).map(Number);
+    const pb = String(b || '').split(/[^0-9]+/).filter(Boolean).map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+}
 async function fetchRemote() {
     const bust = `?t=${Date.now()}`;
-    const [appResp, cssResp, manifestResp] = await Promise.all([
-        fetch(`${RAW_BASE}app.js${bust}`, { cache: 'no-store' }),
-        fetch(`${RAW_BASE}style.css${bust}`, { cache: 'no-store' }),
-        fetch(`${RAW_BASE}manifest.json${bust}`, { cache: 'no-store' }),
-    ]);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000); // raw 挂住不拖死面板启动，超时走缓存/内置
+    let appResp, cssResp, manifestResp;
+    try {
+        [appResp, cssResp, manifestResp] = await Promise.all([
+            fetch(`${RAW_BASE}app.js${bust}`, { cache: 'no-store', signal: ctrl.signal }),
+            fetch(`${RAW_BASE}style.css${bust}`, { cache: 'no-store', signal: ctrl.signal }),
+            fetch(`${RAW_BASE}manifest.json${bust}`, { cache: 'no-store', signal: ctrl.signal }),
+        ]);
+    } finally { clearTimeout(timer); }
     if (!appResp.ok) throw new Error(`app.js HTTP ${appResp.status}`);
     const app = await appResp.text();
     if (!app.includes('ACM_VERSION')) throw new Error('远程主体不完整，已拒绝');
-    const css = cssResp.ok ? await cssResp.text() : '';
+    if (!cssResp.ok) throw new Error(`style.css HTTP ${cssResp.status}，拒绝新旧样式混搭`);
+    const css = await cssResp.text();
     let version = '';
     if (manifestResp.ok) {
         try { version = (await manifestResp.json()).version || ''; } catch (e) { /* 版本号拿不到不阻塞 */ }
@@ -101,6 +115,13 @@ async function loadFromCache(cache) {
 async function loadInitial() {
     try {
         const remote = await fetchRemote();
+        const cached = readCache();
+        // 远程回滚/缓存更新时不降级：缓存版本更高就用缓存
+        if (cached && remote.version && compareLoaderVersions(cached.version, remote.version) > 0) {
+            const version = await loadFromCache(cached);
+            console.log(`[ACM] 远程 v${remote.version} 低于缓存 v${cached.version}，主体已加载 v${version}（本地缓存）`);
+            return;
+        }
         const appModule = await importFromText(remote.app);
         await mountApp(appModule, remote.css, 'remote');
         writeCache(remote.version || appModule.ACM_VERSION, remote.app, remote.css);
