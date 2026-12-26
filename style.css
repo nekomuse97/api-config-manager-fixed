@@ -800,3 +800,51 @@
 .acm-dup-label { font-weight: bold; word-break: break-all; }
 .acm-dup-tail, .acm-dup-src { opacity: .75; }
 .acm-key-snap-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 10px 0 4px 0; }
+
+/* fixed.12 面板高度随内容收缩：不留大空白、滚动条只在真溢出时出现 */
+.api_config_settings {
+    height: auto;
+    min-height: 0;
+    flex: 0 0 auto;
+    align-self: flex-start;
+    width: 100%;
+}
+.api_config_settings .inline-drawer,
+.api_config_settings .inline-drawer-content {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none;
+    overflow: visible;
+}
+#api-config-list { height: auto; min-height: 0; }
+.api-config-group-content { height: auto; min-height: 0; }
+
+/* fixed.12 重复key合并显示 + 限高内部滚动 + 分类折叠 */
+.acm-dup-box { max-width: 100%; box-sizing: border-box; }
+.acm-dup-toolbar {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    position: sticky; top: 0; z-index: 2;
+    padding: 4px 0 8px 0;
+    background: var(--SmartThemeBlurTintColor);
+}
+.acm-dup-toolbar .menu_button { margin-top: 0; }
+.acm-dup-scroll {
+    max-height: 40vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 4px;
+    padding: 0 8px 8px 8px;
+}
+.acm-dup-section.acm-dup-collapsed .acm-dup-body { display: none; }
+.acm-dup-toggle { padding: 2px 8px !important; font-size: 12px; flex-shrink: 0; }
+.acm-dup-count { font-weight: bold; color: var(--SmartThemeEmColor); }
+.acm-dup-del { opacity: .75; font-size: 11px; }
+.acm-dup-row-single { opacity: .65; cursor: default; }
+.acm-dup-fold { border-top: 1px dashed var(--SmartThemeBorderColor); padding: 4px 0; }
+.acm-dup-fold-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.acm-dup-fold-name { word-break: break-all; }
+.acm-dup-fold-toggle { padding: 2px 8px !important; font-size: 12px; flex-shrink: 0; }
+.acm-dup-fold-body { margin-left: 26px; }
+.acm-dup-fold.acm-dup-fold-collapsed .acm-dup-fold-body { display: none; }

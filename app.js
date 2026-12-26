@@ -46,7 +46,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.11',
+    version: '1.3.1-fixed.12',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -1644,45 +1644,104 @@ async function scanDuplicateKeys() {
     const sameValueDiff = Object.values(byMasked).filter(g => new Set(g.map(x => x.label)).size > 1);
     return { total: dupScanEntries.length, exact, sameNameDiff, sameValueDiff };
 }
-function dupEntryRow(e, preselect) {
-    return `<label class="acm-dup-row"><input type="checkbox" class="acm-dup-check" data-secret-key="${escHtml(e.secretKey)}" data-id="${escHtml(e.id)}"${preselect ? ' checked' : ''}>
-        <span class="acm-dup-label">${escHtml(e.label)}</span>
-        <span class="acm-dup-tail">尾号 ${escHtml(e.masked.slice(-4) || '无')}</span>
-        <span class="acm-dup-src">${escHtml(e.secretKey.replace('api_key_', ''))}</span>
-        ${e.active ? '<span class="acm-fav-on">当前生效</span>' : ''}</label>`;
+// fixed.12 合并显示：名称+尾号相同的副本并成一行「名称 尾号 ×N 条」，不再逐条铺几百行。
+// 每组合并行一个勾选：勾 = 删该组多余副本、留一条（优先留当前生效的）；只有一条的合并行无多余副本，勾选禁用。
+let dupMergedExtras = {}; // mergeId -> [{secretKey, id}] 该组要删的多余副本
+let dupMergeSeq = 0;
+function dupMergedRow(entries, preselect) {
+    const keep = entries.find(e => e.active) || entries[0];
+    const extras = entries.filter(e => e !== keep);
+    const mergeId = 'm' + (++dupMergeSeq);
+    dupMergedExtras[mergeId] = extras.map(e => ({ secretKey: e.secretKey, id: e.id }));
+    const srcs = [...new Set(entries.map(e => e.secretKey.replace('api_key_', '')))].join('/');
+    return `<label class="acm-dup-row${extras.length ? '' : ' acm-dup-row-single'}">
+        <input type="checkbox" class="acm-dup-check" data-merge-id="${mergeId}"${preselect && extras.length ? ' checked' : ''}${extras.length ? '' : ' disabled'}>
+        <span class="acm-dup-label">${escHtml(keep.label)}</span>
+        <span class="acm-dup-tail">尾号 ${escHtml(keep.masked.slice(-4) || '无')}</span>
+        <span class="acm-dup-count">×${entries.length} 条</span>
+        <span class="acm-dup-src">${escHtml(srcs)}</span>
+        ${keep.active ? '<span class="acm-fav-on">含当前生效</span>' : ''}
+        ${extras.length ? `<span class="acm-dup-del">勾选删多余 ${extras.length} 条留 1 条</span>` : '<span class="acm-dup-del">只有 1 条，无多余副本</span>'}
+    </label>`;
+}
+// fixed.12 名称折叠层：先按名称（同值不同名按尾号）折叠成一行汇总，点开才看尾号子行，默认全折叠。
+// 打开检测只看到几行名称汇总；子行仍是名称+尾号合并行，每行一个勾选删多余副本留一条。
+function dupFoldedRows(groups, preselect, foldBy) {
+    const entries = groups.flat();
+    const folds = {};
+    for (const e of entries) {
+        const foldKey = foldBy === 'masked' ? e.masked : e.label;
+        (folds[foldKey] ||= []).push(e);
+    }
+    return Object.entries(folds)
+        .sort((a, b) => b[1].length - a[1].length)
+        .map(([foldKey, foldEntries]) => {
+            const byBoth = {};
+            for (const e of foldEntries) (byBoth[e.label + '\u0000' + e.masked] ||= []).push(e);
+            const subGroups = Object.values(byBoth).sort((a, b) => b.length - a.length);
+            const subRows = subGroups.map(g => dupMergedRow(g, preselect)).join('');
+            const title = foldBy === 'masked'
+                ? `尾号 ${escHtml(foldKey.slice(-4) || '无')}`
+                : escHtml(foldKey);
+            const subUnit = foldBy === 'masked' ? '个名称' : '个尾号';
+            const hasExtras = subGroups.some(g => g.length > 1);
+            return `<div class="acm-dup-fold acm-dup-fold-collapsed">
+                <div class="acm-dup-fold-head">
+                    <button type="button" class="menu_button acm-dup-fold-toggle" aria-expanded="false">▶</button>
+                    <input type="checkbox" class="acm-dup-fold-check" title="勾选该名称下全部合并行（删多余副本留一条）"${hasExtras ? '' : ' disabled'}>
+                    <b class="acm-dup-fold-name">${title}</b>
+                    <span class="acm-dup-count">共 ${foldEntries.length} 条 / ${subGroups.length} ${subUnit}</span>
+                </div>
+                <div class="acm-dup-fold-body">${subRows}</div>
+            </div>`;
+        }).join('');
 }
 async function renderDuplicateKeys() {
     const box = $('#acm-dup-result');
     box.html('<small>扫描中…</small>');
     const { total, exact, sameNameDiff, sameValueDiff } = await scanDuplicateKeys();
-    const exactExtras = new Set();
-    exact.forEach(g => {
-        const keep = g.find(e => e.active) || g[0];
-        g.forEach(e => { if (e !== keep) exactExtras.add(e.secretKey + '\u0000' + e.id); });
-    });
-    const section = (key, title, groups, preselectExtras) => {
+    dupMergedExtras = {};
+    dupMergeSeq = 0;
+    let firstSection = true;
+    const section = (key, title, groups, preselect, foldBy) => {
         if (!groups.length) return '';
-        const rows = groups.map(g => g.map(e => dupEntryRow(e, preselectExtras && exactExtras.has(e.secretKey + '\u0000' + e.id))).join('')).join('');
         const n = groups.reduce((a, g) => a + g.length, 0);
-        return `<div class="acm-dup-section" data-dup-section="${key}">
-            <div class="acm-dup-head"><b>${title}（${groups.length} 组 / ${n} 条）</b>
+        const foldCount = new Set(groups.flat().map(e => foldBy === 'masked' ? e.masked : e.label)).size;
+        const open = firstSection; // 默认只展开首类，其余折叠；名称汇总行默认全折叠
+        firstSection = false;
+        return `<div class="acm-dup-section${open ? '' : ' acm-dup-collapsed'}" data-dup-section="${key}">
+            <div class="acm-dup-head">
+            <button type="button" class="menu_button acm-dup-toggle" data-section="${key}" aria-expanded="${open}">${open ? '▼' : '▶'}</button>
+            <b>${title}（${groups.length} 组 / ${n} 条，折叠 ${foldCount} 行汇总）</b>
             <button class="menu_button acm-dup-select-all" data-section="${key}">全选本类</button>
             <button class="menu_button acm-dup-select-none" data-section="${key}">全不选</button></div>
-            ${rows}</div>`;
+            <div class="acm-dup-body">${dupFoldedRows(groups, preselect, foldBy)}</div></div>`;
     };
+    const hasDup = exact.length || sameNameDiff.length || sameValueDiff.length;
     box.html(`
-        <div class="acm-preview-box">
-            <div class="acm-preview-title">重复key检测：共 ${total} 条（只看名称/尾号，不露明文）</div>
-            ${section('exact', '同名同值（完全重复，可安全去重）', exact, true)}
-            ${section('sameName', '同名不同值（鸡蛋可能各有额度，默认不预选，自己定）', sameNameDiff, false)}
-            ${section('sameValue', '同值不同名', sameValueDiff, false)}
-            ${(!exact.length && !sameNameDiff.length && !sameValueDiff.length) ? '<small>没有重复条目。</small>' : ''}
-            <div class="acm-action-row">
+        <div class="acm-preview-box acm-dup-box">
+            <div class="acm-preview-title">重复key检测：共 ${total} 条（按名称折叠汇总，点开看尾号子行，不露明文）</div>
+            <div class="acm-dup-toolbar">
                 <button class="menu_button" id="acm-dup-dedupe-exact">一键去重完全重复（保留一条）</button>
-                <button class="menu_button" id="acm-dup-delete-checked">批量删除勾选</button>
+                <button class="menu_button" id="acm-dup-delete-checked">删除勾选组的多余副本</button>
             </div>
-            <small>删除前自动快照可恢复；值按掩码尾号比对，同尾号不同完整值极少数可能误判，确认后再删。</small>
+            <div class="acm-dup-scroll">
+            ${section('exact', '同名同值（完全重复，可安全去重）', exact, true, 'label')}
+            ${section('sameName', '同名不同值（鸡蛋可能各有额度，默认不预选，自己定）', sameNameDiff, false, 'label')}
+            ${section('sameValue', '同值不同名（按尾号折叠）', sameValueDiff, false, 'masked')}
+            ${hasDup ? '' : '<small>没有重复条目。</small>'}
+            </div>
+            <small>名称行勾选 = 该名称下全部尾号子行一起勾；子行勾选 = 删该尾号组多余副本、留一条（优先留当前生效）。删除前自动快照可恢复；值按掩码尾号比对，同尾号不同完整值极少数可能误判，确认后再删。</small>
         </div>`);
+    // 名称汇总行勾选状态与子行同步（全勾/半勾/未勾）
+    box.find('.acm-dup-fold').each(function() { syncDupFoldCheck($(this)); });
+}
+function syncDupFoldCheck(fold) {
+    const subs = fold.find('.acm-dup-check:not(:disabled)');
+    const checked = subs.filter(':checked').length;
+    const head = fold.find('.acm-dup-fold-check');
+    head.prop('checked', subs.length > 0 && checked === subs.length);
+    head.prop('indeterminate', checked > 0 && checked < subs.length);
 }
 async function deleteSecretEntries(list, op) {
     if (!list.length) { toastr.warning('没勾选要删的条目', 'API配置管理器'); return; }
@@ -2032,6 +2091,7 @@ async function createUI() {
                             </div>
                             <div id="acm-key-snapshots"></div>
                             <div id="api-config-list"></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -2177,16 +2237,44 @@ function bindEvents() {
     // 重复key检测 + 多选批量删 + 快照导出/恢复
     $(document).on('click.acmApp', '#acm-detect-dup-keys', renderDuplicateKeys);
     $(document).on('click.acmApp', '.acm-dup-select-all', function() {
-        $(`.acm-dup-section[data-dup-section="${$(this).data('section')}"] .acm-dup-check`).prop('checked', true);
+        const sec = $(`.acm-dup-section[data-dup-section="${$(this).data('section')}"]`);
+        sec.find('.acm-dup-check:not(:disabled)').prop('checked', true);
+        sec.find('.acm-dup-fold').each(function() { syncDupFoldCheck($(this)); });
     });
     $(document).on('click.acmApp', '.acm-dup-select-none', function() {
-        $(`.acm-dup-section[data-dup-section="${$(this).data('section')}"] .acm-dup-check`).prop('checked', false);
+        const sec = $(`.acm-dup-section[data-dup-section="${$(this).data('section')}"]`);
+        sec.find('.acm-dup-check').prop('checked', false);
+        sec.find('.acm-dup-fold').each(function() { syncDupFoldCheck($(this)); });
+    });
+    $(document).on('click.acmApp', '.acm-dup-fold-toggle', function() {
+        const fold = $(this).closest('.acm-dup-fold');
+        const collapsed = fold.toggleClass('acm-dup-fold-collapsed').hasClass('acm-dup-fold-collapsed');
+        $(this).text(collapsed ? '▶' : '▼').attr('aria-expanded', String(!collapsed));
+    });
+    $(document).on('change.acmApp', '.acm-dup-fold-check', function() {
+        const fold = $(this).closest('.acm-dup-fold');
+        fold.find('.acm-dup-check:not(:disabled)').prop('checked', this.checked);
+        syncDupFoldCheck(fold);
+    });
+    $(document).on('change.acmApp', '.acm-dup-check', function() {
+        syncDupFoldCheck($(this).closest('.acm-dup-fold'));
+    });
+    $(document).on('click.acmApp', '.acm-dup-toggle', function() {
+        const sec = $(this).closest('.acm-dup-section');
+        const collapsed = sec.toggleClass('acm-dup-collapsed').hasClass('acm-dup-collapsed');
+        $(this).text(collapsed ? '▶' : '▼').attr('aria-expanded', String(!collapsed));
     });
     $(document).on('click.acmApp', '#acm-dup-delete-checked', async function() {
-        const list = $('.acm-dup-check:checked').map(function() {
-            return { secretKey: $(this).data('secret-key'), id: $(this).data('id') };
-        }).get();
-        await deleteSecretEntries(list, '批量删除重复key');
+        // 合并行勾选展开为该组多余副本清单（留一条不删）
+        const seen = new Set();
+        const list = [];
+        $('.acm-dup-check:checked').each(function() {
+            for (const item of dupMergedExtras[$(this).data('merge-id')] || []) {
+                const k = item.secretKey + '\u0000' + item.id;
+                if (!seen.has(k)) { seen.add(k); list.push(item); }
+            }
+        });
+        await deleteSecretEntries(list, '批量删除重复key多余副本');
     });
     $(document).on('click.acmApp', '#acm-dup-dedupe-exact', async function() {
         const { exact } = await scanDuplicateKeys();
