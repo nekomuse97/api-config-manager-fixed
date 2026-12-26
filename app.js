@@ -46,7 +46,7 @@ const SOURCE_SECRET_KEYS = {
 // 扩展信息
 const EXTENSION_INFO = {
     name: 'API配置管理器',
-    version: '1.3.1-fixed.13',
+    version: '1.3.1-fixed.14',
     author: 'Lorenzzz-Elio, fixed by nekomuse97',
     repository: 'https://github.com/nekomuse97/api-config-manager-fixed'
 };
@@ -175,6 +175,35 @@ function parseCooldownHours(text) {
 function startCooldown(entry, hours) {
     entry.cooldownHours = Math.round(hours * 100) / 100;
     entry.cooldownStartAt = Date.now();
+}
+
+// 一次性 key（fixed.14）：次日12点自动失效那类。标记+失效时间存 key 条目上，
+// 渲染时算剩余（非常驻无定时器）；临期<=6小时标橙、已失效标红，失效后应用先警告。
+function isDisposableKey(entry) { return !!(entry && (entry.disposable || entry.type === '一次性')); }
+function defaultDisposableExpiry(now = Date.now()) {
+    const d = new Date(now);
+    d.setDate(d.getDate() + 1);
+    d.setHours(12, 0, 0, 0);
+    return d.getTime();
+}
+function disposableInfo(entry) {
+    if (!isDisposableKey(entry)) return null;
+    const expiresAt = Number(entry.expiresAt) || 0;
+    if (!expiresAt) return { expiresAt: 0, remainMs: null, expired: false, soon: false, unset: true };
+    const remainMs = expiresAt - Date.now();
+    return { expiresAt, remainMs, expired: remainMs <= 0, soon: remainMs > 0 && remainMs <= 6 * 3600e3, unset: false };
+}
+function disposableBadge(entry) {
+    const info = disposableInfo(entry);
+    if (!info) return '';
+    if (info.unset) return '<span class="acm-disp acm-disp-unset" title="一次性key未设失效时间，编辑里可补">⏳一次性·未设失效</span>';
+    if (info.expired) return `<span class="acm-disp acm-disp-expired">⏳一次性已失效（${fmtTime(info.expiresAt)}）·该换key</span>`;
+    return `<span class="acm-disp${info.soon ? ' acm-disp-soon' : ''}">⏳一次性 剩${fmtRemain(info.remainMs)}（${fmtTime(info.expiresAt)}失效）</span>`;
+}
+function toLocalInputValue(ts) {
+    const d = new Date(ts);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 // 获取模型后暂存的全量列表（不进配置，只有收藏的进）
@@ -480,6 +509,18 @@ async function applyConfig(config, modelOverride, keyIndexOverride) {
     if (acmApplying) { toastr.warning('正在应用上一配置，稍等一下', 'API配置管理器'); return; }
     acmApplying = true;
     try {
+        // 一次性 key 已失效：应用前先警告，取消就不应用（临期只提醒不拦）
+        {
+            const warnKeys = getConfigKeys(config);
+            const warnIdx = (keyIndexOverride != null && warnKeys[keyIndexOverride]) ? keyIndexOverride
+                : (warnKeys[config.activeKeyIndex] ? config.activeKeyIndex : 0);
+            const info = disposableInfo(warnKeys[warnIdx]);
+            if (info?.expired) {
+                if (!confirm(`「${config.name}」这个 key 是一次性key，已于 ${fmtTime(info.expiresAt)} 失效。\n\n确定 = 仍应用（大概率报错）\n取消 = 不应用，先点「填新key」换新key`)) return;
+            } else if (info?.soon) {
+                toastr.warning(`「${config.name}」一次性key临期：剩${fmtRemain(info.remainMs)}，${fmtTime(info.expiresAt)}失效，记得换key`, 'API配置管理器', { timeOut: 10000 });
+            }
+        }
         if (!$('#api_button_openai').length || !$('#chat_completion_source').length) {
             throw new Error('未找到API连接界面元素，请在OpenAI/Chat Completions设置页使用此扩展');
         }
@@ -726,18 +767,22 @@ function mergeKeyState(config, previousConfig) {
     const prev = getConfigKeys(previousConfig || {});
     for (const k of (config.keys || [])) {
         const old = prev.find(x => x.value === k.value);
-        if (old) { k.secretId = old.secretId; k.cooldownStartAt = old.cooldownStartAt; if (!k.cooldownHours) k.cooldownHours = old.cooldownHours; }
+        if (old) { k.secretId = old.secretId; k.cooldownStartAt = old.cooldownStartAt; if (!k.cooldownHours) k.cooldownHours = old.cooldownHours; if (k.disposable == null && old.disposable != null) k.disposable = old.disposable; if (!k.expiresAt && old.expiresAt) k.expiresAt = old.expiresAt; }
     }
     config.activeKeyIndex = previousConfig?.activeKeyIndex;
 }
 function keyRowHtml(k = {}) {
     const typeOpts = KEY_TYPES.map(t => `<option value="${t}"${k.type === t ? ' selected' : ''}>${t}</option>`).join('');
+    const disp = isDisposableKey(k);
+    const expiryVal = disp ? toLocalInputValue(Number(k.expiresAt) || defaultDisposableExpiry()) : '';
     return `<div class="acm-key-row">
         <input type="password" class="text_pole acm-key-value" placeholder="API密钥" value="${escHtml(k.value || '')}">
         <input type="text" class="text_pole acm-key-source" placeholder="来源/群友ID" value="${escHtml(k.source || '')}">
         <select class="text_pole acm-key-type">${typeOpts}</select>
         <input type="number" class="text_pole acm-key-cooldown" placeholder="冷却小时" min="0" step="0.5" value="${k.cooldownHours ?? ''}">
         <button class="menu_button acm-key-del" title="删此key">✕</button>
+        <label class="acm-key-disp-label" title="次日12点自动失效那类key，勾上默认失效时间=次日12:00，可改"><input type="checkbox" class="acm-key-disposable"${disp ? ' checked' : ''}> 一次性key</label>
+        <input type="datetime-local" class="text_pole acm-key-expires" title="失效时间（默认次日12:00）" value="${expiryVal}"${disp ? '' : ' disabled'}>
     </div>`;
 }
 function renderKeyRows(keys) {
@@ -749,11 +794,21 @@ function collectFormKeys() {
     $('#api-config-keys .acm-key-row').each(function() {
         const value = $(this).find('.acm-key-value').val().trim();
         if (!value) return;
+        const type = $(this).find('.acm-key-type').val();
+        const disposable = $(this).find('.acm-key-disposable').prop('checked') || type === '一次性';
+        let expiresAt;
+        if (disposable) {
+            const raw = $(this).find('.acm-key-expires').val();
+            const parsed = raw ? new Date(raw).getTime() : NaN;
+            expiresAt = Number.isFinite(parsed) && parsed > 0 ? parsed : defaultDisposableExpiry();
+        }
         out.push({
             value,
             source: $(this).find('.acm-key-source').val().trim() || undefined,
-            type: $(this).find('.acm-key-type').val(),
+            type,
             cooldownHours: parseFloat($(this).find('.acm-key-cooldown').val()) || undefined,
+            disposable: disposable || undefined,
+            expiresAt,
         });
     });
     return out;
@@ -1243,10 +1298,11 @@ function buildConfigItem(config, index) {
         const cdHtml = cd ? (cd.expired
             ? `<span class="acm-cd-expired">⏰ 冷却到期可蹬</span>`
             : `<span class="acm-cd-running">冷却剩余 ${fmtRemain(cd.remainMs)}（${fmtTime(cd.end)}）</span>`) : '';
-        return `<div class="acm-card-key${cd?.expired ? ' expired' : ''}${isActive && config.activeKeyIndex === ki ? ' active-key' : ''}">
+        const dispInfo = disposableInfo(k);
+        return `<div class="acm-card-key${cd?.expired ? ' expired' : ''}${dispInfo?.expired ? ' disp-expired' : dispInfo?.soon ? ' disp-soon' : ''}${isActive && config.activeKeyIndex === ki ? ' active-key' : ''}">
             <span class="acm-key-tail">${escHtml(keyTail(k.value))}</span>
             ${k.source ? `<span class="acm-key-src">${escHtml(k.source)}</span>` : ''}
-            <span class="acm-key-type-tag">${escHtml(k.type || '自有')}</span>${k.dead ? '<span class="acm-key-dead">已失效</span>' : ''}${cdHtml}
+            <span class="acm-key-type-tag">${escHtml(k.type || '自有')}</span>${k.dead ? '<span class="acm-key-dead">已失效</span>' : ''}${disposableBadge(k)}${cdHtml}
             <button class="menu_button acm-apply-key" data-index="${index}" data-key-index="${ki}">用此key</button>
             <button class="menu_button acm-mark-cooldown" data-index="${index}" data-key-index="${ki}">撞墙冷却</button>
             ${k.cooldownStartAt ? `<button class="menu_button acm-clear-cooldown" data-index="${index}" data-key-index="${ki}">清冷却</button>` : ''}
@@ -1821,8 +1877,16 @@ function renderFavBar() {
     bar.html(favs.map(({ config, index }) => {
         const isActive = isFavActive(config);
         const model = config.model || getConfigModels(config)[0] || '未设模型';
-        return `<span class="acm-fav-chip${isActive ? ' active' : ''}">
-            <button type="button" class="menu_button acm-fav-quick" data-index="${index}" title="一键切换到 ${escHtml(config.name)}（URL+key+当前模型）">★ ${escHtml(config.name)}<span class="acm-fav-model">${escHtml(model)}</span>${isActive ? '<span class="acm-fav-on">生效中</span>' : ''}</button>
+        const favKeys = getConfigKeys(config);
+        const favKey = favKeys[config.activeKeyIndex] || favKeys[0];
+        const dispInfo = disposableInfo(favKey);
+        const dispHtml = !dispInfo ? '' : dispInfo.unset
+            ? '<span class="acm-fav-disp">⏳一次性</span>'
+            : dispInfo.expired
+                ? `<span class="acm-fav-disp acm-disp-expired">⏳已失效·换key</span>`
+                : `<span class="acm-fav-disp${dispInfo.soon ? ' acm-disp-soon' : ''}">⏳剩${fmtRemain(dispInfo.remainMs)}</span>`;
+        return `<span class="acm-fav-chip${isActive ? ' active' : ''}${dispInfo?.expired ? ' disp-expired' : ''}">
+            <button type="button" class="menu_button acm-fav-quick" data-index="${index}" title="一键切换到 ${escHtml(config.name)}（URL+key+当前模型）">★ ${escHtml(config.name)}<span class="acm-fav-model">${escHtml(model)}</span>${dispHtml}${isActive ? '<span class="acm-fav-on">生效中</span>' : ''}</button>
             <button type="button" class="menu_button acm-replace-key" data-index="${index}" title="同站填新 key 直达（保留URL/分组/收藏模型，旧key直接顶掉）">填新key</button>
         </span>`;
     }).join(''));
@@ -1839,14 +1903,17 @@ async function replaceConfigKeyDirect(index, newKey) {
     if (!(await createKeySnapshot(`换key「${config.name}」前自动快照`))) {
         toastr.warning('快照没存上（本地存储满），继续换 key 但旧 key 无快照可恢复', 'API配置管理器', { timeOut: 10000 });
     }
-    const entry = { value: newKey, type: keys[idx]?.type || '自有', source: `换key ${fmtTime(Date.now())}` };
+    const wasDisposable = isDisposableKey(keys[idx]);
+    const entry = { value: newKey, type: keys[idx]?.type || '自有', source: `换key ${fmtTime(Date.now())}`,
+        disposable: wasDisposable || undefined,
+        expiresAt: wasDisposable ? defaultDisposableExpiry() : undefined };
     if (keys.length) keys[idx] = entry; else keys.push(entry);
     config.keys = keys;
     config.activeKeyIndex = idx;
     config.key = newKey;
     saveSettingsDebounced();
     renderConfigList();
-    toastr.success(`「${config.name}」新 key …${newKey.slice(-4)} 已填入并应用，旧 key 已顶掉`, 'API配置管理器');
+    toastr.success(`「${config.name}」新 key …${newKey.slice(-4)} 已填入并应用，旧 key 已顶掉${wasDisposable ? `；一次性key失效时间已重置为次日12:00（${fmtTime(entry.expiresAt)}）` : ''}`, 'API配置管理器');
     await applyConfig(config);
     return true;
 }
@@ -2457,8 +2524,17 @@ function bindEvents() {
     // 多 key 表单行增删
     $(document).on('click.acmApp', '#api-config-add-key', function() { $('#api-config-keys').append(keyRowHtml({})); });
     $(document).on('click.acmApp', '.acm-key-del', function() {
-        if ($('#api-config-keys .acm-key-row').length <= 1) { $(this).closest('.acm-key-row').find('input').val(''); return; }
+        if ($('#api-config-keys .acm-key-row').length <= 1) { const row = $(this).closest('.acm-key-row'); row.find('input').val(''); row.find('.acm-key-disposable').prop('checked', false); row.find('.acm-key-expires').prop('disabled', true); return; }
         $(this).closest('.acm-key-row').remove();
+    });
+    // 一次性key勾选/类型联动：勾上或选类型「一次性」就启用失效时间，空着默认次日12:00
+    $(document).on('change.acmApp', '.acm-key-disposable, .acm-key-type', function() {
+        const row = $(this).closest('.acm-key-row');
+        const on = row.find('.acm-key-disposable').prop('checked') || row.find('.acm-key-type').val() === '一次性';
+        if (on) row.find('.acm-key-disposable').prop('checked', true);
+        const exp = row.find('.acm-key-expires');
+        exp.prop('disabled', !on);
+        if (on && !exp.val()) exp.val(toLocalInputValue(defaultDisposableExpiry()));
     });
     // 卡片点 key 应用（url 不变换 key）
     $(document).on('click.acmApp', '.acm-apply-key', async function() {

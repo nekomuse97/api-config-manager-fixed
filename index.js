@@ -5,7 +5,7 @@
 import { extension_settings } from '../../../../../scripts/extensions.js';
 
 const MODULE_NAME = 'api-config-manager';
-const LOADER_VERSION = '1.3.1-fixed.13';
+const LOADER_VERSION = '1.3.1-fixed.14';
 const RAW_BASE = 'https://raw.githubusercontent.com/nekomuse97/api-config-manager-fixed/main/';
 const CACHE_KEY = 'acm-hot-cache-v1';
 const STYLE_ID = 'acm-hot-style';
